@@ -187,6 +187,7 @@ describe("application updates", () => {
       "fr",
       "ru",
     ]) {
+      await i18n.changeLanguage(language);
       const messages = flatten(i18n.getResourceBundle(language, "updater"));
       const baseKeys = (keys: string[]) =>
         [
@@ -207,7 +208,6 @@ describe("application updates", () => {
           ) || [],
         );
       }
-      await i18n.changeLanguage(language);
       const html = render({
         phase: "ready",
         canInstall: true,

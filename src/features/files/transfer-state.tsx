@@ -34,6 +34,7 @@ export function projectFileActivities(
         ["paused", "conflict"].includes(task.phase),
     )
     .flatMap((task) => {
+      if (task.deletion) return [];
       const sourceId =
         task.sourceRemote?.hostId ||
         (task.direction === "download" ? task.hostId : null);

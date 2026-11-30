@@ -7,12 +7,13 @@ import { releaseVersion, platforms, matrix, root } from './config.mjs';
 import { assertDraftSource, selectRelease, validateAssets, readReleaseNotes } from './publish.mjs';
 import { sha256 } from './collect.mjs';
 const commit = 'a'.repeat(40);
-function fixture() {
+function fixture(includePkg = false) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'oria-release-test-'));
   for (const [platform, spec] of Object.entries(platforms)) {
     const updater = spec.os === 'macos' ? `OriaSSH_0.1.0_${spec.arch}.app.tar.gz` : `OriaSSH_0.1.0_${spec.arch}-setup.exe`;
     const names = [updater, `${updater}.sig`];
     if (spec.os === 'macos') names.push(`OriaSSH_0.1.0_${spec.arch === 'aarch64' ? 'aarch64' : 'x64'}.dmg`, `OriaSSH_0.1.0_${spec.arch === 'aarch64' ? 'aarch64' : 'x64'}.zip`);
+    if (includePkg && spec.os === 'macos') names.push(`OriaSSH_0.1.0_${spec.arch === 'aarch64' ? 'aarch64' : 'x64'}.pkg`);
     for (const name of names) fs.writeFileSync(path.join(directory, name), `public-test-content-${name}`);
     const receipt = { platform, version: '0.1.0', target: spec.target, commit, licenseSha256: sha256(path.join(root, 'LICENSE')), updater, signature: fs.readFileSync(path.join(directory, `${updater}.sig`), 'utf8'), assets: names.map(name => ({ name, size: fs.statSync(path.join(directory, name)).size, sha256: sha256(path.join(directory, name)) })) };
     fs.writeFileSync(path.join(directory, `receipt-${platform}.json`), JSON.stringify(receipt));
@@ -39,6 +40,13 @@ test('one manifest covers every architecture with immutable tag-specific URLs', 
     assert.deepEqual(Object.keys(manifest.platforms), Object.keys(platforms));
     assert.equal(files.length, 16);
     for (const entry of Object.values(manifest.platforms)) assert.ok(entry.url.startsWith('https://github.com/KrisLee1/OriaSSH/releases/download/v0.1.0/'));
+  } finally { fs.rmSync(directory, { recursive: true }); }
+});
+test('macOS installer packages can accompany the signed updater and DMG', () => {
+  const directory = fixture(true);
+  try {
+    const { files } = validateAssets(directory, options);
+    assert.equal(files.filter(file => file.endsWith('.pkg')).length, 2);
   } finally { fs.rmSync(directory, { recursive: true }); }
 });
 test('missing architectures, tampering, source mismatches and extra files prevent release', () => {

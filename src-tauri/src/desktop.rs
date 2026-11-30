@@ -259,7 +259,16 @@ fn tooltip(snapshot: &crate::model::Snapshot) -> String {
         serde_json::json!({"listening":listening,"retrying":retrying,"attention":attention}),
     )
 }
+#[cfg(target_os = "macos")]
+fn update_canvas_title(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let title = crate::native_message::text("dockCanvas", serde_json::json!({}));
+        let _ = window.set_title(&format!("{title} · OriaSSH"));
+    }
+}
 pub(crate) fn refresh_language(app: &tauri::AppHandle) {
+    #[cfg(target_os = "macos")]
+    update_canvas_title(app);
     update_tray(app, &crate::app::state(app).snapshot());
 }
 pub fn update_tray(app: &tauri::AppHandle, snapshot: &crate::model::Snapshot) {
@@ -450,6 +459,7 @@ pub fn show_main_window(app: tauri::AppHandle) {
 
 #[cfg(target_os = "macos")]
 pub fn install_application_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
+    update_canvas_title(app);
     let menu = Menu::default(app)?;
     // Tauri's default macOS application submenu starts with native About.
     // Keep its system-localized label and all other standard menu behaviors.

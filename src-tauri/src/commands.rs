@@ -43,7 +43,7 @@ pub struct EnvironmentVariable {
     pub name: String,
     pub value: String,
 }
-fn quote_shell_word(word: &str) -> String {
+pub(crate) fn quote_shell_word(word: &str) -> String {
     format!("'{}'", word.replace('\'', "'\"'\"'"))
 }
 
@@ -416,6 +416,36 @@ systemd-run --user --no-ask-password --service-type=exec --unit={target} --seten
         .then(|| body.replace("$$", "$"))
 }
 
+pub(crate) fn prepare_systemd_controls(actions: &mut [Action], unit: &str) {
+    let unit = quote_shell_word(unit);
+    let stop = format!("systemctl --user stop -- {unit}");
+    let old_status = crate::service_templates::systemd_status("systemctl --user", &unit, false);
+    for action in actions {
+        if action.kind == "stop"
+            && action.mode == ExecutionMode::Command
+            && action.invocation.is_none()
+            && action.command == stop
+        {
+            // A stopped transient unit may already have been collected by the manager.
+            action.command = format!(
+                r#"load=$(systemctl --user show --property=LoadState --value -- {unit})
+[ "$load" != not-found ] || exit 0
+{stop} || {{
+  code=$?
+  [ "$code" -eq 5 ] || exit "$code"
+  [ "$(systemctl --user show --property=LoadState --value -- {unit})" = not-found ] || exit "$code"
+}}"#
+            );
+        } else if action.kind == "status"
+            && action.invocation.is_none()
+            && action.command == old_status
+        {
+            action.command =
+                crate::service_templates::systemd_status("systemctl --user", &unit, true);
+        }
+    }
+}
+
 impl Service {
     pub fn prepare_managed_actions(&mut self) {
         let Some(start) = self
@@ -442,33 +472,8 @@ impl Service {
         let Some(launcher) = &start.systemd_launch else {
             return;
         };
-        let unit = quote_shell_word(&launcher.unit);
-        let stop = format!("systemctl --user stop -- {unit}");
-        let old_status = crate::service_templates::systemd_status("systemctl --user", &unit, false);
-        for action in &mut self.actions {
-            if action.kind == "stop"
-                && action.mode == ExecutionMode::Command
-                && action.invocation.is_none()
-                && action.command == stop
-            {
-                // A stopped transient unit may already have been collected by the manager.
-                action.command = format!(
-                    r#"load=$(systemctl --user show --property=LoadState --value -- {unit})
-[ "$load" != not-found ] || exit 0
-{stop} || {{
-  code=$?
-  [ "$code" -eq 5 ] || exit "$code"
-  [ "$(systemctl --user show --property=LoadState --value -- {unit})" = not-found ] || exit "$code"
-}}"#
-                );
-            } else if action.kind == "status"
-                && action.invocation.is_none()
-                && action.command == old_status
-            {
-                action.command =
-                    crate::service_templates::systemd_status("systemctl --user", &unit, true);
-            }
-        }
+        let unit = launcher.unit.clone();
+        prepare_systemd_controls(&mut self.actions, &unit);
     }
     pub(crate) fn execution_login(
         &self,
@@ -614,6 +619,8 @@ impl Service {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Run {
+    #[serde(skip)]
+    pub auth_host_id: Option<String>,
     #[serde(default)]
     pub login_id: Option<String>,
     pub id: String,
@@ -728,6 +735,13 @@ impl Manager {
             .collect()
     }
     pub fn register(&self, run: Run) -> Result<(Run, CancellationToken, bool), String> {
+        self.register_with_cancel(run, CancellationToken::new())
+    }
+    pub(crate) fn register_with_cancel(
+        &self,
+        run: Run,
+        cancel: CancellationToken,
+    ) -> Result<(Run, CancellationToken, bool), String> {
         let mut entries = self.entries.lock().unwrap();
         if let Some(e) = entries
             .values()
@@ -760,7 +774,7 @@ impl Manager {
         if entries.len() >= 4096 {
             return Err("commandLimit".into());
         }
-        let cancel = CancellationToken::new();
+
         entries.insert(
             run.id.clone(),
             Entry {
@@ -883,6 +897,19 @@ impl Manager {
             Self::send(old, true);
         }
     }
+    pub(crate) fn visit_output(
+        &self,
+        id: &str,
+        mut visit: impl FnMut(&str, &[u8]),
+    ) -> Option<bool> {
+        let entries = self.entries.lock().unwrap();
+        let entry = entries.get(id)?;
+        for chunk in &entry.chunks {
+            visit(&chunk.stream, &chunk.bytes);
+        }
+        Some(entry.run.truncated)
+    }
+
     pub fn retained_output_bytes(&self) -> usize {
         self.entries.lock().unwrap().values().map(|e| e.bytes).sum()
     }
@@ -1110,6 +1137,7 @@ mod tests {
     }
     fn run(id: &str) -> Run {
         Run {
+            auth_host_id: None,
             id: id.into(),
             request_id: format!("request-{id}"),
             service_id: "service".into(),

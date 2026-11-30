@@ -1,3 +1,5 @@
+#[path = "agent/mod.rs"]
+pub mod agent;
 #[path = "app_commands.rs"]
 pub mod command_api;
 #[path = "app_files.rs"]
@@ -19,9 +21,20 @@ use tokio::{sync::oneshot, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
 struct Worker {
+    agent_operation: Option<AgentForwardOperation>,
     rule: Rule,
     cancel: CancellationToken,
     join: JoinHandle<()>,
+}
+struct AgentForwardOperation {
+    id: String,
+    owner: String,
+}
+#[derive(Debug, PartialEq, Eq)]
+enum ForwardUpdate {
+    None,
+    ScheduleMetrics,
+    State,
 }
 struct PendingTrust {
     run_id: String,
@@ -114,6 +127,31 @@ struct DeletionHistory {
     forwards: Vec<DeletedForwards>,
 }
 
+fn credential_delete_blocks<'a>(
+    config: &'a Config,
+    deleted: &'a DeletionHistory,
+) -> impl Iterator<Item = (&'a String, CredentialDeleteBlock)> {
+    let undo = deleted.hosts.iter().flat_map(|(host, _)| {
+        host.manual
+            .iter()
+            .flat_map(|host| &host.credential_ids)
+            .chain(host.metadata.iter().flat_map(|host| &host.credential_ids))
+    });
+    let linked = config
+        .hosts
+        .iter()
+        .flat_map(|host| &host.credential_ids)
+        .chain(
+            config
+                .host_metadata
+                .values()
+                .flat_map(|host| &host.credential_ids),
+        );
+    // Collecting in this order gives live host references precedence over undo history.
+    undo.map(|id| (id, CredentialDeleteBlock::Undo))
+        .chain(linked.map(|id| (id, CredentialDeleteBlock::Linked)))
+}
+
 fn validate_login_references(config: &Config, host: &Host) -> Result<(), String> {
     for id in config
         .services
@@ -201,18 +239,23 @@ struct LoginCredentials {
     remember: std::collections::BTreeSet<String>,
 }
 pub struct AppState {
+    agent_requests: Mutex<agent::Requests>,
+    agent_config_activity: Mutex<agent::config_activity::ConfigActivity>,
+    agent_config_changed: std::sync::atomic::AtomicBool,
+    agent_settings_revision: std::sync::atomic::AtomicU64,
     files: Arc<crate::files::Manager>,
     commands: Arc<crate::commands::Manager>,
     observations: Arc<crate::service_control::Observations>,
     terminals: Arc<crate::terminal::Manager>,
-    terminal_workers: tokio::sync::Mutex<BTreeMap<String, JoinHandle<()>>>,
+    terminal_workers: tokio::sync::Mutex<BTreeMap<String, terminal_api::TerminalWorker>>,
     command_workers: tokio::sync::Mutex<BTreeMap<String, JoinHandle<()>>>,
     vault: crate::credentials::Vault,
     credential_errors: Mutex<BTreeMap<(String, String), String>>,
     config: Mutex<Config>,
     discovery: Mutex<ssh_config::Discovery>,
-    source_scan: Mutex<()>,
+    source_scan: Mutex<ssh_config::SourceScan>,
     runtimes: Mutex<BTreeMap<String, Runtime>>,
+    pending_metrics: Mutex<BTreeSet<String>>,
     runtime_rules: Mutex<BTreeMap<String, Rule>>,
     workers: tokio::sync::Mutex<BTreeMap<String, Worker>>,
     trust: Mutex<BTreeMap<String, PendingTrust>>,
@@ -249,9 +292,71 @@ fn save_migration_backup(backup: PathBuf, original: &[u8]) -> Result<(), String>
     }
 }
 
+fn canvas_host_ids(config: &Config, hosts_by_id: &BTreeMap<&str, &Host>) -> BTreeSet<String> {
+    let mut added_host_ids: std::collections::BTreeSet<String> = config
+        .hosts
+        .iter()
+        .map(|host| host.id.clone())
+        .chain(config.host_metadata.keys().cloned())
+        .chain(config.rules.iter().map(|rule| rule.host_id.clone()))
+        .collect();
+    let mut pending: Vec<_> = added_host_ids.iter().cloned().collect();
+    while let Some(id) = pending.pop() {
+        if let Some(route) = hosts_by_id
+            .get(id.as_str())
+            .and_then(|host| host.proxy_jump.as_deref())
+        {
+            for jump in route.split(',').map(str::trim) {
+                if hosts_by_id.contains_key(jump) && added_host_ids.insert(jump.into()) {
+                    pending.push(jump.into());
+                }
+            }
+        }
+    }
+    added_host_ids
+}
+
+fn stage_discovered_hosts(
+    config: &mut Config,
+    hosts: &[Host],
+    ids: &BTreeSet<String>,
+) -> Result<(), String> {
+    if ids.is_empty() {
+        return Err(crate::native_message::plain("selectHosts"));
+    }
+    let selected = ids
+        .iter()
+        .map(|id| {
+            hosts
+                .iter()
+                .find(|host| &host.id == id && host.source == "config")
+                .ok_or_else(|| crate::native_message::plain("hostsDisappeared"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    for host in selected {
+        config
+            .host_metadata
+            .entry(host.id.clone())
+            .or_insert_with(|| HostMetadata {
+                logins: host.logins.clone(),
+                credential_ids: host.credential_ids.clone(),
+                default_login_id: host.default_login_id.clone(),
+                name: host.name.clone(),
+                appearance: host.appearance.clone(),
+                tags: host.tags.clone(),
+            });
+        config.host_snapshots.insert(host.id.clone(), host.clone());
+    }
+    Ok(())
+}
+
 impl AppState {
-    pub(crate) fn vnc_credential(&self, binding: &[u8]) -> crate::credentials::VncCredential {
-        self.vault.vnc(binding)
+    pub(crate) fn vnc_credential(
+        &self,
+        binding: &[u8],
+        legacy: Option<&[u8]>,
+    ) -> crate::credentials::VncCredential {
+        self.vault.vnc(binding, legacy)
     }
     pub(crate) fn service_observations(&self) -> &crate::service_control::Observations {
         &self.observations
@@ -261,9 +366,12 @@ impl AppState {
         Self::load_with_discovery(path, Default::default()).unwrap()
     }
     pub fn load(path: PathBuf) -> Result<Self, String> {
-        let state = Self::load_with_discovery(path, Default::default())?;
+        let mut state = Self::load_with_discovery(path, Default::default())?;
         let sources = state.config.lock().unwrap().source_files.clone();
-        state.reconcile_hosts(ssh_config::discover_with(&sources))?;
+        let discovery = state.source_scan.get_mut().unwrap().refresh(&sources, true);
+        if let Some(discovery) = discovery {
+            state.reconcile_hosts(discovery)?;
+        }
         Ok(state)
     }
     fn load_with_discovery(
@@ -280,7 +388,10 @@ impl AppState {
                 },
             )?
         } else {
-            Config::default()
+            Config {
+                agent_access: agent::Policy::new_install(),
+                ..Default::default()
+            }
         };
         for rule in &mut config.rules {
             rule.bind_primary_if_missing();
@@ -316,6 +427,10 @@ impl AppState {
             }
         }
         let state = Self {
+            agent_requests: Default::default(),
+            agent_config_activity: Default::default(),
+            agent_config_changed: false.into(),
+            agent_settings_revision: 0.into(),
             files: Arc::new(crate::files::Manager::new(
                 path.with_file_name("transfers.json"),
             )),
@@ -330,6 +445,7 @@ impl AppState {
             discovery: Mutex::new(discovery),
             source_scan: Mutex::default(),
             runtimes: Mutex::new(BTreeMap::new()),
+            pending_metrics: Mutex::default(),
             runtime_rules: Mutex::new(BTreeMap::new()),
             workers: tokio::sync::Mutex::new(BTreeMap::new()),
             trust: Mutex::new(BTreeMap::new()),
@@ -393,7 +509,14 @@ impl AppState {
         let tmp = self.path.with_extension("tmp");
         std::fs::write(&tmp, serde_json::to_vec_pretty(config).unwrap())
             .map_err(|e| e.to_string())?;
-        std::fs::rename(tmp, &self.path).map_err(|e| e.to_string())
+        std::fs::rename(tmp, &self.path).map_err(|e| e.to_string())?;
+        self.agent_settings_revision
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if config.agent_access.enabled() {
+            self.agent_config_changed
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        Ok(())
     }
     fn stage_import(
         &self,
@@ -454,38 +577,10 @@ impl AppState {
         Ok(())
     }
     fn add_discovered_hosts(&self, ids: &[String]) -> Result<(), String> {
-        if ids.is_empty() {
-            return Err(crate::native_message::plain("selectHosts"));
-        }
-        let hosts = self.snapshot().hosts;
-        // Validate the entire selection before writing a single transaction.
-        let selected = ids
-            .iter()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .map(|id| {
-                hosts
-                    .iter()
-                    .find(|h| &h.id == id && h.source == "config")
-                    .cloned()
-                    .ok_or(crate::native_message::plain("hostsDisappeared"))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
         let mut config = self.config.lock().unwrap();
+        let hosts = self.configured_hosts(&config);
         let mut next = config.clone();
-        for host in selected {
-            next.host_metadata
-                .entry(host.id.clone())
-                .or_insert_with(|| HostMetadata {
-                    logins: host.logins.clone(),
-                    credential_ids: host.credential_ids.clone(),
-                    default_login_id: host.default_login_id.clone(),
-                    name: host.name.clone(),
-                    appearance: host.appearance.clone(),
-                    tags: host.tags.clone(),
-                });
-            next.host_snapshots.insert(host.id.clone(), host);
-        }
+        stage_discovered_hosts(&mut next, &hosts, &ids.iter().cloned().collect())?;
         self.persist(&next)?;
         *config = next;
         Ok(())
@@ -622,24 +717,8 @@ impl AppState {
     }
     fn delete_login_credential(&self, id: &str) -> Result<(), String> {
         let mut config = self.config.lock().unwrap();
-        let is_linked = |ids: &[String]| ids.iter().any(|value| value == id);
-        if config
-            .hosts
-            .iter()
-            .any(|host| is_linked(&host.credential_ids))
-            || config
-                .host_metadata
-                .values()
-                .any(|host| is_linked(&host.credential_ids))
-            || self.deleted.lock().unwrap().hosts.iter().any(|(host, _)| {
-                host.manual
-                    .as_ref()
-                    .is_some_and(|host| is_linked(&host.credential_ids))
-                    || host
-                        .metadata
-                        .as_ref()
-                        .is_some_and(|host| is_linked(&host.credential_ids))
-            })
+        if credential_delete_blocks(&config, &self.deleted.lock().unwrap())
+            .any(|(credential, _)| credential == id)
         {
             return Err(crate::native_message::plain("loginCredentialInUse"));
         }
@@ -658,8 +737,10 @@ impl AppState {
         *config = next;
         Ok(())
     }
-    pub fn snapshot(&self) -> Snapshot {
-        let config = self.config.lock().unwrap();
+    pub(crate) fn agent_enabled(&self) -> bool {
+        self.config.lock().unwrap().agent_access.enabled()
+    }
+    fn configured_hosts(&self, config: &Config) -> Vec<Host> {
         let discovery = self.discovery.lock().unwrap();
         let mut hosts = discovery.hosts.clone();
         hosts.extend(config.hosts.clone());
@@ -684,7 +765,7 @@ impl AppState {
                 host.appearance = metadata.appearance.clone();
                 host.tags = metadata.tags.clone();
             }
-            if let Err(error) = project_credentials(&config, host) {
+            if let Err(error) = project_credentials(config, host) {
                 host.diagnostics.push(error);
             }
         }
@@ -700,6 +781,11 @@ impl AppState {
                 hosts[index].diagnostics.push(error);
             }
         }
+        hosts
+    }
+    pub fn snapshot(&self) -> Snapshot {
+        let config = self.config.lock().unwrap();
+        let hosts = self.configured_hosts(&config);
         let hosts_by_id: BTreeMap<_, _> = hosts.iter().rev().map(|h| (h.id.as_str(), h)).collect();
         let mut rules = config.rules.clone();
         for rule in &mut rules {
@@ -714,9 +800,13 @@ impl AppState {
             for runtime in runtimes.iter_mut().filter(|r| !r.configuration_changed) {
                 runtime.configuration_changed =
                     running_rules.get(&runtime.rule_id).is_some_and(|before| {
-                        rules_by_id
-                            .get(before.id.as_str())
-                            .is_none_or(|after| !after.same_connection(before))
+                        rules_by_id.get(before.id.as_str()).is_none_or(|after| {
+                            if runtime.run_id.starts_with("agent:") {
+                                !agent_forward_matches(after, before)
+                            } else {
+                                !after.same_connection(before)
+                            }
+                        })
                     }) || runtime
                         .host_snapshot
                         .iter()
@@ -729,26 +819,7 @@ impl AppState {
             }
         }
         let startup = self.autostart.lock().unwrap().clone();
-        let mut added_host_ids: std::collections::BTreeSet<String> = config
-            .hosts
-            .iter()
-            .map(|host| host.id.clone())
-            .chain(config.host_metadata.keys().cloned())
-            .chain(config.rules.iter().map(|rule| rule.host_id.clone()))
-            .collect();
-        let mut pending: Vec<_> = added_host_ids.iter().cloned().collect();
-        while let Some(id) = pending.pop() {
-            if let Some(route) = hosts_by_id
-                .get(id.as_str())
-                .and_then(|host| host.proxy_jump.as_deref())
-            {
-                for jump in route.split(',').map(str::trim) {
-                    if hosts_by_id.contains_key(jump) && added_host_ids.insert(jump.into()) {
-                        pending.push(jump.into());
-                    }
-                }
-            }
-        }
+        let added_host_ids = canvas_host_ids(&config, &hosts_by_id);
         let deleted = self.deleted.lock().unwrap();
         let mut services = config.services.clone();
         for service in &mut services {
@@ -761,13 +832,17 @@ impl AppState {
         Snapshot {
             services,
             login_credentials: config.login_credentials.values().cloned().collect(),
+            credential_delete_blocks: credential_delete_blocks(&config, &deleted)
+                .filter(|(id, _)| config.login_credentials.contains_key(*id))
+                .map(|(id, reason)| (id.clone(), reason))
+                .collect(),
             password_storage_supported: crate::credentials::SUPPORTED,
             hosts,
             added_host_ids: added_host_ids.into_iter().collect(),
             rules,
             runtimes,
             diagnostics: {
-                let mut diagnostics = discovery.diagnostics.clone();
+                let mut diagnostics = self.discovery.lock().unwrap().diagnostics.clone();
                 if self.activity.lock().unwrap().write_failed {
                     diagnostics.push(crate::native_message::plain("activityWrite"));
                 }
@@ -793,12 +868,86 @@ impl AppState {
         }
     }
     pub fn publish(&self, app: &tauri::AppHandle) {
+        if self
+            .agent_config_changed
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            let _ = app.emit_to("main", "agent://changed", ());
+        }
         self.revision
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let snapshot = self.snapshot();
         crate::desktop::update_tray(app, &snapshot);
         crate::workspace::publish_hosts(app, &snapshot);
         let _ = app.emit("tunnel://snapshot", snapshot);
+    }
+    fn take_forward_metrics(&self) -> Vec<RuntimeMetrics> {
+        let runtimes = self.runtimes.lock().unwrap();
+        let pending = std::mem::take(&mut *self.pending_metrics.lock().unwrap());
+        pending
+            .iter()
+            .filter_map(|id| runtimes.get(id))
+            .filter(|runtime| runtime.status == "listening")
+            .map(Runtime::metrics)
+            .collect()
+    }
+
+    fn record_forward(&self, job: &str, mut runtime: Runtime) -> ForwardUpdate {
+        let mut generations = self.generations.lock().unwrap();
+        if generations.get(&runtime.rule_id).map(String::as_str) != Some(job) {
+            return ForwardUpdate::None;
+        }
+        if matches!(
+            runtime.status.as_str(),
+            "stopped" | "failed" | "tested" | "needs-attention"
+        ) {
+            generations.remove(&runtime.rule_id);
+        }
+        let mut runtimes = self.runtimes.lock().unwrap();
+        let previous = runtimes.get(&runtime.rule_id);
+        let metrics_only = runtime.status == "listening"
+            && previous.is_some_and(|before| before.same_state(&runtime));
+        if metrics_only && previous.is_some_and(|before| before.same_metrics(&runtime)) {
+            return ForwardUpdate::None;
+        }
+        runtime.metrics_revision = previous
+            .filter(|before| before.run_id == runtime.run_id)
+            .map_or(1, |before| before.metrics_revision + 1);
+        let id = runtime.rule_id.clone();
+        if metrics_only {
+            runtimes.insert(id.clone(), runtime);
+            let mut pending = self.pending_metrics.lock().unwrap();
+            let schedule = pending.is_empty();
+            pending.insert(id);
+            return if schedule {
+                ForwardUpdate::ScheduleMetrics
+            } else {
+                ForwardUpdate::None
+            };
+        }
+        // Drop the runtime lock before taking the activity lock.
+        runtimes.insert(id, runtime.clone());
+        drop(runtimes);
+        self.activity.lock().unwrap().observe(&runtime);
+        ForwardUpdate::State
+    }
+
+    fn observe_forward(self: &Arc<Self>, app: &tauri::AppHandle, job: &str, runtime: Runtime) {
+        match self.record_forward(job, runtime) {
+            ForwardUpdate::State => self.publish(app),
+            ForwardUpdate::None => {}
+            ForwardUpdate::ScheduleMetrics => {
+                let state = self.clone();
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    let metrics = state.take_forward_metrics();
+                    if !metrics.is_empty() {
+                        let _ = app.emit_to("main", "tunnel://metrics", &metrics);
+                    }
+                });
+            }
+        }
     }
     pub(crate) fn tray_service_activity(&self) -> crate::desktop::TrayServiceActivity {
         let mut activity = crate::desktop::TrayServiceActivity::default();
@@ -862,7 +1011,7 @@ impl AppState {
                 .lock()
                 .await
                 .iter()
-                .filter(|(_, job)| !job.is_finished())
+                .filter(|(_, job)| !job.join.is_finished())
                 .map(|(id, _)| id.clone()),
         );
         ids.extend(self.files.active_ids());
@@ -947,6 +1096,7 @@ impl AppState {
     }
     async fn stop_all_checked(&self) -> Result<(), String> {
         let mut workers = self.workers.lock().await;
+        self.agent_requests.lock().unwrap().cancel_oneshots();
         self.commands.cancel_all();
         self.terminals.cancel_all();
         let terminal_jobs = std::mem::take(&mut *self.terminal_workers.lock().await);
@@ -960,7 +1110,7 @@ impl AppState {
             failed |= worker.join.await.is_err();
         }
         for (_, job) in terminal_jobs {
-            failed |= job.await.is_err();
+            failed |= job.join.await.is_err();
         }
         for (_, job) in command_jobs {
             failed |= job.await.is_err();
@@ -1214,7 +1364,7 @@ impl AppState {
         {
             self.terminals.cancel(&session.id, &session.client_id)?;
             if let Some(join) = self.terminal_workers.lock().await.remove(&session.id) {
-                joins.push(join);
+                joins.push(join.join);
             }
         }
         clear_deleted_sessions(self, &mut workers, &[format!("host-test:{id}")]).await;
@@ -1315,6 +1465,7 @@ impl AppState {
         };
         next.rules.retain(|r| !ids.contains(&r.id));
         next.hosts.retain(|h| h.id != id);
+        next.agent_access.forget_host(id);
         next.host_snapshots.remove(id);
         next.host_metadata.remove(id);
         next.hidden_hosts.retain(|host_id| host_id != id);
@@ -1468,8 +1619,12 @@ impl AppState {
                         && config.host_snapshots.get(&host.id) != Some(*host)
                 })
                 .collect();
-            if !changes.is_empty() {
+            let missing_grants = config.agent_access.missing_sources(&next.hosts);
+            if !changes.is_empty() || !missing_grants.is_empty() {
                 let mut saved = config.clone();
+                for id in missing_grants {
+                    saved.agent_access.forget_host(&id);
+                }
                 for host in changes {
                     saved.host_snapshots.insert(host.id.clone(), host.clone());
                 }
@@ -1481,13 +1636,23 @@ impl AppState {
             return Ok(false);
         }
         *current = next;
+        self.agent_settings_revision
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if config.agent_access.enabled() {
+            self.agent_config_changed
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
         Ok(true)
     }
-    fn scan_current_sources(&self) -> bool {
+    fn scan_current_sources(&self, scan: &mut ssh_config::SourceScan, force: bool) -> bool {
         let sources = self.config.lock().unwrap().source_files.clone();
-        match self.reconcile_hosts(ssh_config::discover_with(&sources)) {
+        let Some(next) = scan.refresh(&sources, force) else {
+            return false;
+        };
+        match self.reconcile_hosts(next) {
             Ok(changed) => changed,
             Err(error) => {
+                scan.invalidate();
                 let mut discovery = self.discovery.lock().unwrap();
                 let message = crate::native_message::message(
                     "sourceSaveFailed",
@@ -1502,11 +1667,11 @@ impl AppState {
         }
     }
     pub fn poll_hosts(&self, app: &tauri::AppHandle) {
-        let Ok(_scan) = self.source_scan.try_lock() else {
+        let Ok(mut scan) = self.source_scan.try_lock() else {
             return;
         };
         let enabled = self.config.lock().unwrap().auto_sync_hosts;
-        if enabled && self.scan_current_sources() {
+        if enabled && self.scan_current_sources(&mut scan, false) {
             self.publish(app);
         }
     }
@@ -1532,7 +1697,7 @@ pub async fn set_host_sources(
     }
     let state = state.inner().clone();
     tokio::task::spawn_blocking(move || {
-        let _scan = state.source_scan.lock().unwrap();
+        let mut scan = state.source_scan.lock().unwrap();
         {
             let mut c = state.config.lock().unwrap();
             let mut next = c.clone();
@@ -1541,7 +1706,7 @@ pub async fn set_host_sources(
             state.persist(&next)?;
             *c = next;
         }
-        state.scan_current_sources();
+        state.scan_current_sources(&mut scan, true);
         state.publish(&app);
         Ok(state.snapshot())
     })
@@ -1689,8 +1854,8 @@ pub async fn refresh_hosts(
     let state = state.inner().clone();
     tokio::task::spawn_blocking(move || {
         if manual.unwrap_or(true) {
-            let _scan = state.source_scan.lock().unwrap();
-            if state.scan_current_sources() {
+            let mut scan = state.source_scan.lock().unwrap();
+            if state.scan_current_sources(&mut scan, true) {
                 state.publish(&app);
             }
         } else {
@@ -1950,6 +2115,29 @@ async fn launch(
 ) -> Result<(), String> {
     launch_impl(state, app, rule, test_only, interactive, credentials, None).await
 }
+struct LaunchGuard {
+    route: Vec<Host>,
+    agent: Option<agent::remote::Lease>,
+    workflow_cancel: Option<CancellationToken>,
+}
+fn agent_forward_matches(saved: &Rule, requested: &Rule) -> bool {
+    // The lease validates the Agent account separately. The desktop snapshot projects
+    // the user's default credential onto each rule.
+    let mut projected = saved.clone();
+    projected
+        .login_identity_id
+        .clone_from(&requested.login_identity_id);
+    projected.same_connection(requested)
+}
+impl From<Vec<Host>> for LaunchGuard {
+    fn from(route: Vec<Host>) -> Self {
+        Self {
+            route,
+            agent: None,
+            workflow_cancel: None,
+        }
+    }
+}
 async fn launch_impl(
     state: Arc<AppState>,
     app: tauri::AppHandle,
@@ -1957,12 +2145,31 @@ async fn launch_impl(
     test_only: bool,
     interactive: bool,
     credentials: LoginCredentials,
-    expected_route: Option<Vec<Host>>,
+    expected_route: Option<LaunchGuard>,
 ) -> Result<(), String> {
     rule.check_login_id()?;
     let id = rule.id.clone();
     let mut workers = state.workers.lock().await;
     state.allow_launch()?;
+    if expected_route
+        .as_ref()
+        .and_then(|guard| guard.workflow_cancel.as_ref())
+        .is_some_and(CancellationToken::is_cancelled)
+    {
+        return Err("staleAction".into());
+    }
+    let agent = expected_route.as_ref().and_then(|g| g.agent.clone());
+    if agent.as_ref().is_some_and(|lease| !lease.valid(&state)) {
+        return Err("denied".into());
+    }
+    let guarded_agent = agent.is_some();
+    let saved_forward_matches = move |saved: &Rule, requested: &Rule| {
+        if guarded_agent {
+            agent_forward_matches(saved, requested)
+        } else {
+            saved.same_connection(requested)
+        }
+    };
     if expected_route.is_some() {
         if let Some(old) = workers.get(&id).filter(|w| !w.join.is_finished()) {
             return Err(if old.rule.same_connection(&rule) {
@@ -1979,7 +2186,7 @@ async fn launch_impl(
         }
         let saved = snapshot.rules.iter().find(|saved| saved.id == id);
         match saved {
-            Some(saved) if saved.same_connection(&rule) => Ok(()),
+            Some(saved) if saved_forward_matches(saved, &rule) => Ok(()),
             Some(_) => Err("forwardChanged".into()),
             None if expected_route.is_some() => Err("forwardChanged".into()),
             None => Err(crate::native_message::plain("ruleDeleted")),
@@ -1998,18 +2205,37 @@ async fn launch_impl(
     };
     state.trust.lock().unwrap().remove(&id);
     let hosts = snapshot.hosts;
+    let login_id = if agent.is_some() {
+        expected_route
+            .as_ref()
+            .and_then(|guard| guard.route.last())
+            .map(Host::login_id)
+    } else {
+        rule.login_identity_id.clone()
+    };
     let host = hosts
         .iter()
         .find(|h| h.id == rule.host_id)
         .cloned()
         .ok_or(crate::native_message::plain("hostSourceMissing"))?
-        .login(rule.login_identity_id.as_deref())?;
+        .login(login_id.as_deref())?;
     if !host.diagnostics.is_empty() {
         return Err(crate::native_message::combine(&host.diagnostics, "\n"));
     }
     let host_key = format!("{}:{}", host.address, host.port);
-    let jumps = resolve_jumps(&hosts, &host)?;
-    if let Some(expected) = expected_route {
+    let mut jumps = resolve_jumps(&hosts, &host)?;
+    if let Some(guard) = expected_route.as_ref().filter(|g| g.agent.is_some()) {
+        for (configured, approved) in jumps.iter_mut().zip(&guard.route) {
+            if configured.id != approved.id || !configured.matches_login(approved) {
+                return Err("forwardChanged".into());
+            }
+            *configured = approved.clone();
+        }
+    }
+    if let Some(LaunchGuard {
+        route: expected, ..
+    }) = expected_route
+    {
         let actual: Vec<_> = jumps.iter().chain(std::iter::once(&host)).collect();
         if actual.len() != expected.len()
             || actual
@@ -2074,7 +2300,11 @@ async fn launch_impl(
         .trusted_keys
         .get(&host_key)
         .cloned();
-    let run_id = uuid::Uuid::new_v4().to_string();
+    let attempt_id = uuid::Uuid::new_v4().to_string();
+    let run_id = agent.as_ref().map_or_else(
+        || attempt_id.clone(),
+        |lease| format!("agent:{}:{attempt_id}", lease.attempt_id),
+    );
     state
         .runtime_rules
         .lock()
@@ -2085,7 +2315,10 @@ async fn launch_impl(
         .lock()
         .unwrap()
         .insert(id.clone(), run_id.clone());
-    let cancel = CancellationToken::new();
+    let cancel = agent
+        .as_ref()
+        .map(|lease| lease.cancel.child_token())
+        .unwrap_or_default();
     let notify = {
         let frozen_host = host.clone();
         let state = state.clone();
@@ -2102,25 +2335,7 @@ async fn launch_impl(
                 .host_snapshot
                 .get_or_insert_with(|| frozen_host.clone());
             runtime.service_ids.clone_from(&service_ids);
-            {
-                let mut generations = state.generations.lock().unwrap();
-                if generations.get(&runtime.rule_id) != Some(&job_id) {
-                    return;
-                }
-                if matches!(
-                    runtime.status.as_str(),
-                    "stopped" | "failed" | "tested" | "needs-attention"
-                ) {
-                    generations.remove(&runtime.rule_id);
-                }
-                state.activity.lock().unwrap().observe(&runtime);
-                state
-                    .runtimes
-                    .lock()
-                    .unwrap()
-                    .insert(runtime.rule_id.clone(), runtime);
-            }
-            state.publish(&app);
+            state.observe_forward(&app, &job_id, runtime);
         }) as tunnel::Notify
     };
     let prompt = {
@@ -2171,6 +2386,10 @@ async fn launch_impl(
             },
         ) as tunnel::TrustPrompt
     };
+    let agent_operation = agent.as_ref().map(|lease| AgentForwardOperation {
+        id: lease.id.clone(),
+        owner: lease.owner().to_owned(),
+    });
     let validate: crate::supervisor::Validate = {
         let frozen = std::iter::once(host.clone())
             .chain(jumps.iter().map(|h: &tunnel::HopRequest| h.host.clone()))
@@ -2178,12 +2397,15 @@ async fn launch_impl(
         let state = state.clone();
         let frozen_rule = rule.clone();
         Arc::new(move || {
+            if agent.as_ref().is_some_and(|lease| !lease.valid(&state)) {
+                return false;
+            }
             let snapshot = state.snapshot();
             (test_only
                 || snapshot
                     .rules
                     .iter()
-                    .any(|r| r.id == frozen_rule.id && r.same_connection(&frozen_rule)))
+                    .any(|r| r.id == frozen_rule.id && saved_forward_matches(r, &frozen_rule)))
                 && frozen.iter().all(|before| {
                     snapshot.hosts.iter().any(|after| {
                         after.id == before.id
@@ -2252,6 +2474,7 @@ async fn launch_impl(
     workers.insert(
         id,
         Worker {
+            agent_operation,
             rule: active_rule,
             cancel,
             join,
@@ -2322,16 +2545,27 @@ pub async fn open_service(
         )
     };
     drop(workers);
+    launch_forward_service(&app, rule, url, vnc, internal_vnc == Some(true))
+}
+
+fn launch_forward_service(
+    app: &tauri::AppHandle,
+    rule: &Rule,
+    url: String,
+    vnc: bool,
+    internal_vnc: bool,
+) -> Result<(), String> {
     if vnc {
-        return crate::vnc::launch(
-            &app,
+        crate::vnc::launch(
+            app,
             &url,
             rule.host_id.clone(),
             crate::vnc::SshContext::Forward(rule.id.clone()),
-            internal_vnc == Some(true),
-        );
+            internal_vnc,
+        )
+    } else {
+        open_service_url(app, url)
     }
-    open_service_url(&app, url)
 }
 
 #[allow(deprecated)]
@@ -2369,20 +2603,31 @@ pub async fn open_host_service(
     }
     let (_, host) = service.execution_target(&snapshot, None, Some(&host_id))?;
     let url = crate::service::host_service_url(host, service.port, protocol)?;
+    let user = service
+        .execution_login(host, None)
+        .ok()
+        .map(|host| host.user);
+    launch_direct_service(&app, host_id, user, url, protocol, internal_vnc)
+}
+
+fn launch_direct_service(
+    app: &tauri::AppHandle,
+    host_id: String,
+    user: Option<String>,
+    url: String,
+    protocol: crate::service::DirectProtocol,
+    internal_vnc: bool,
+) -> Result<(), String> {
     if protocol == crate::service::DirectProtocol::Vnc {
-        let user = service
-            .execution_login(host, None)
-            .ok()
-            .map(|host| host.user);
         return crate::vnc::launch(
-            &app,
+            app,
             &url,
             host_id,
             crate::vnc::SshContext::Direct(user),
             internal_vnc,
         );
     }
-    open_service_url(&app, url)
+    open_service_url(app, url)
 }
 
 #[tauri::command]
@@ -2417,14 +2662,9 @@ pub async fn open_proxy_browser(
             let service = snapshot
                 .services
                 .iter()
-                .find(|s| {
-                    s.id == id
-                        && s.rule_ids.contains(&rule.id)
-                        && s.host_ids.contains(&rule.host_id)
-                })
+                .find(|s| s.id == id)
                 .ok_or("serviceUnbound")?;
-            let port = service.port.ok_or("servicePort")?;
-            Ok::<_, &str>(format!("http://127.0.0.1:{port}/"))
+            crate::proxy_browser::service_url(rule, service)
         })
         .transpose()?;
     crate::proxy_browser::launch(directory, runtime, &proxy, browser, url.as_deref())
@@ -2462,6 +2702,18 @@ pub fn trust_host(
     if id.starts_with("terminal:") || id.starts_with("files:") {
         scope.check(&id)?;
     }
+    if run_id.starts_with("agent:") || id.starts_with("command:agent:") {
+        return Err("request_closed".into());
+    }
+    accept_host_key(&state, id, run_id, fingerprint, None)
+}
+fn accept_host_key(
+    state: &AppState,
+    id: String,
+    run_id: String,
+    fingerprint: String,
+    lease: Option<&agent::remote::Lease>,
+) -> Result<(), String> {
     let mut trust = state.trust.lock().unwrap();
     let pending = trust
         .get(&id)
@@ -2472,6 +2724,9 @@ pub fn trust_host(
     let endpoint = pending.endpoint.clone();
     {
         let mut c = state.config.lock().unwrap();
+        if lease.is_some_and(|lease| !lease.valid_config(state, &c)) {
+            return Err("denied".into());
+        }
         let mut next = c.clone();
         next.trusted_keys.insert(endpoint, fingerprint);
         state.persist(&next)?;
@@ -2681,7 +2936,16 @@ pub async fn start_batch(
                     }
                 }
             }
-            launch_impl(state, app, rule, false, true, credentials, Some(route)).await
+            launch_impl(
+                state,
+                app,
+                rule,
+                false,
+                true,
+                credentials,
+                Some(route.into()),
+            )
+            .await
         }
     })
     .await)
@@ -2864,6 +3128,68 @@ pub fn cancel_import(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forward_metrics_share_one_batch_and_keep_state_changes_immediate() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::isolated(dir.path().join("connections.json"));
+        let mut runtimes = Vec::new();
+        for index in 0..25 {
+            let rule_id = format!("rule-{index}");
+            let run_id = format!("run-{index}");
+            state
+                .generations
+                .lock()
+                .unwrap()
+                .insert(rule_id.clone(), run_id.clone());
+            let runtime = Runtime {
+                rule_id,
+                run_id,
+                status: "listening".into(),
+                ..Runtime::default()
+            };
+            assert_eq!(
+                state.record_forward(&runtime.run_id, runtime.clone()),
+                ForwardUpdate::State
+            );
+            runtimes.push(runtime);
+        }
+        for sent in [100, 200] {
+            for (index, runtime) in runtimes.iter_mut().enumerate() {
+                runtime.sent = sent;
+                let outcome = state.record_forward(&runtime.run_id, runtime.clone());
+                assert_eq!(
+                    outcome,
+                    if sent == 100 && index == 0 {
+                        ForwardUpdate::ScheduleMetrics
+                    } else {
+                        ForwardUpdate::None
+                    }
+                );
+            }
+        }
+        let stopped = Runtime {
+            status: "stopped".into(),
+            ..runtimes[0].clone()
+        };
+        assert_eq!(
+            state.record_forward(&stopped.run_id, stopped.clone()),
+            ForwardUpdate::State
+        );
+        assert_eq!(
+            state.record_forward(&stopped.run_id, runtimes[0].clone()),
+            ForwardUpdate::None
+        );
+        let batch = serde_json::to_value(state.take_forward_metrics()).unwrap();
+        let metrics = batch.as_array().unwrap();
+        assert_eq!(metrics.len(), 24);
+        assert!(metrics.iter().all(|item| item["sent"] == 200));
+        assert!(state.take_forward_metrics().is_empty());
+        assert_eq!(
+            state.runtimes.lock().unwrap()[&stopped.rule_id].status,
+            "stopped"
+        );
+    }
     #[test]
     fn bulk_delete_is_atomic_and_undo_restores_the_whole_selection_stopped() {
         let dir = tempfile::tempdir().unwrap();
@@ -3201,6 +3527,7 @@ mod tests {
             state.workers.lock().await.insert(
                 id.into(),
                 Worker {
+                    agent_operation: None,
                     rule: Rule::default(),
                     cancel,
                     join: tokio::spawn(async move {
@@ -3550,6 +3877,76 @@ mod tests {
         assert_eq!(restored.snapshot().rules.len(), 2);
         assert!(restored.snapshot().runtimes.is_empty());
     }
+    #[test]
+    fn credential_delete_blocks_follow_live_and_undo_references() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = AppState::isolated(directory.path().join("connections.json"));
+        let credentials: Vec<_> = (0..4)
+            .map(|_| LoginIdentity {
+                id: uuid::Uuid::new_v4().to_string(),
+                label: String::new(),
+                user: "fixture".into(),
+                auth_method: AuthMethod::Agent,
+                identity_files: Vec::new(),
+            })
+            .collect();
+        let linked = &credentials[0].id;
+        let source_linked = &credentials[1].id;
+        let undo = &credentials[2].id;
+        {
+            let mut config = state.config.lock().unwrap();
+            config.login_credentials = credentials
+                .iter()
+                .map(|credential| (credential.id.clone(), credential.clone()))
+                .collect();
+            config.hosts.push(Host {
+                id: "manual".into(),
+                credential_ids: vec![linked.clone()],
+                ..Default::default()
+            });
+            config.host_metadata.insert(
+                "discovered".into(),
+                HostMetadata {
+                    credential_ids: vec![source_linked.clone()],
+                    ..Default::default()
+                },
+            );
+        }
+        state.deleted.lock().unwrap().hosts.push((
+            DeletedHost {
+                id: "removed".into(),
+                manual: Some(Host {
+                    credential_ids: vec![linked.clone()],
+                    ..Default::default()
+                }),
+                metadata: Some(HostMetadata {
+                    credential_ids: vec![undo.clone()],
+                    ..Default::default()
+                }),
+                snapshot: None,
+                hidden: false,
+                services: Vec::new(),
+            },
+            Vec::new(),
+        ));
+
+        let snapshot = serde_json::to_value(state.snapshot()).unwrap();
+        assert_eq!(
+            snapshot["credentialDeleteBlocks"],
+            serde_json::json!({ (linked): "linked", (source_linked): "linked", (undo): "undo" })
+        );
+        for id in [linked, source_linked, undo] {
+            let error = state.delete_login_credential(id).unwrap_err();
+            assert_eq!(
+                crate::native_message::key(&error).as_deref(),
+                Some("loginCredentialInUse")
+            );
+        }
+
+        state.deleted.lock().unwrap().hosts.clear();
+        assert!(!state.snapshot().credential_delete_blocks.contains_key(undo));
+    }
+
     #[test]
     fn shared_credentials_persist_and_forwards_follow_the_current_host_credential() {
         let dir = tempfile::tempdir().unwrap();
@@ -3968,6 +4365,7 @@ mod tests {
         state.workers.lock().await.insert(
             "forward".into(),
             Worker {
+                agent_operation: None,
                 rule: Rule::default(),
                 cancel: token.clone(),
                 join: tokio::spawn(async move {
@@ -4007,6 +4405,7 @@ mod tests {
         state.workers.lock().await.insert(
             "host-test:fixture".into(),
             Worker {
+                agent_operation: None,
                 rule: Rule::default(),
                 cancel: token.clone(),
                 join: tokio::spawn(async move {
@@ -4043,6 +4442,7 @@ mod tests {
         state.workers.lock().await.insert(
             "failed".into(),
             Worker {
+                agent_operation: None,
                 rule: Rule::default(),
                 cancel: CancellationToken::new(),
                 join: worker,
@@ -4082,6 +4482,7 @@ mod tests {
             state.workers.lock().await.insert(
                 id.into(),
                 Worker {
+                    agent_operation: None,
                     rule: Rule::default(),
                     cancel: token,
                     join: tokio::spawn(async move {

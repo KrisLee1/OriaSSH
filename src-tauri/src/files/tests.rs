@@ -1687,6 +1687,85 @@ async fn stale_rename_and_permanent_remote_delete_are_checked() {
 }
 
 #[tokio::test]
+async fn cancelling_recursive_sftp_delete_keeps_the_rest_and_releases_the_lease() {
+    let remote = tempfile::tempdir().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    let folder = remote.path().join("tree");
+    std::fs::create_dir(&folder).unwrap();
+    for i in 0..40 {
+        std::fs::write(folder.join(i.to_string()), []).unwrap();
+    }
+    std::fs::write(remote.path().join("next"), []).unwrap();
+    let (m, server) = manager(remote.path().into(), local.path().join("journal.json")).await;
+    let roots = || m.directory(Some("session".into()), "/".into());
+    let list = roots().await.unwrap();
+    let entry = |name: &str| {
+        m.entry(&list.entries.iter().find(|e| e.name == name).unwrap().id)
+            .unwrap()
+    };
+    let id = "mutation:cancel-test";
+    let token = CancellationToken::new();
+    let stop = token.clone();
+    m.set_changed(Arc::new(move |snapshot| {
+        if snapshot
+            .tasks
+            .iter()
+            .find(|t| t.id == id)
+            .and_then(|t| t.deletion.as_ref())
+            .is_some_and(|p| p.deleted == 1)
+        {
+            stop.cancel();
+        }
+    }));
+    m.submit_delete(id.into(), vec![entry("tree"), entry("next")], token)
+        .unwrap();
+    let stopped = settled(&m, id).await;
+    assert_eq!(stopped.phase, "cancelled");
+    let progress = stopped.deletion.unwrap();
+    assert_eq!((progress.discovered, progress.deleted), (42, 1));
+    assert!(m.control(id, "resume", None).await.is_err());
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 39);
+    assert!(remote.path().join("next").exists());
+    assert!(m.active_ids().is_empty());
+    let list = roots().await.unwrap();
+    let remaining = list
+        .entries
+        .iter()
+        .map(|e| m.entry(&e.id).unwrap())
+        .collect();
+    m.submit_delete("mutation:retry".into(), remaining, CancellationToken::new())
+        .unwrap();
+    let finished = settled(&m, "mutation:retry").await;
+    assert_eq!(finished.phase, "completed");
+    assert_eq!(finished.deletion.unwrap().deleted, 41);
+    assert_eq!(std::fs::read_dir(remote.path()).unwrap().count(), 0);
+    m.shutdown().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn interrupted_delete_history_is_clearable_but_cannot_resume() {
+    let local = tempfile::tempdir().unwrap();
+    let journal = local.path().join("journal.json");
+    let job = Task {
+        id: "mutation:interrupted".into(),
+        direction: "delete".into(),
+        phase: "deleting".into(),
+        deletion: Some(DeleteProgress::default()),
+        ..Default::default()
+    };
+    std::fs::write(&journal, serde_json::to_vec(&[job]).unwrap()).unwrap();
+    let manager = Arc::new(Manager::new(journal));
+    assert_eq!(manager.snapshot().tasks[0].phase, "interrupted");
+    assert!(manager
+        .control("mutation:interrupted", "resume", None)
+        .await
+        .is_err());
+    manager.clear_history();
+    assert!(manager.snapshot().tasks.is_empty());
+}
+
+#[tokio::test]
 async fn ten_thousand_local_entries_are_bounded_and_complete() {
     let d = tempfile::tempdir().unwrap();
     for i in 0..10_000 {

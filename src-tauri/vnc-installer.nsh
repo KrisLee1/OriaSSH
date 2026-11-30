@@ -28,7 +28,20 @@
   ${EndIf}
 !macroend
 
+!macro OriaCliPath ARG
+  !if "${BUNDLEID}" == "com.oria-tunnel"
+    nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\cli\cli-path.ps1" ${ARG}'
+    Pop $0
+    SendMessage 0xffff 0x001A 0 "STR:Environment" /TIMEOUT=2000
+  !endif
+!macroend
+
+!macro NSIS_HOOK_PREUNINSTALL
+  !insertmacro OriaCliPath "-Remove"
+!macroend
+
 !macro NSIS_HOOK_POSTINSTALL
+  !insertmacro OriaCliPath ""
   !insertmacro OriaVncClass
   !if "${BUNDLEID}" == "com.oria-tunnel"
     Push $0

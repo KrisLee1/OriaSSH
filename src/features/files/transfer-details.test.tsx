@@ -52,7 +52,7 @@ describe("file edge hover information", () => {
       "此电脑",
       "D:\\目标\\报告.txt",
       "42 B / 84 B",
-      "21 B/s",
+      "21 B/秒",
       "2秒",
       'data-slot="progress"',
     ])
@@ -72,7 +72,7 @@ describe("file edge hover information", () => {
     expect(next).toBe(activities);
     expect(projectFileEdges(next, nodes, edges)).toBe(edges);
     expect(render([updated])).toContain("63 B / 84 B");
-    expect(render([{ ...updated, phase: "paused" }])).not.toContain("42 B/s");
+    expect(render([{ ...updated, phase: "paused" }])).not.toContain("42 B/秒");
   });
   it("bounds displayed tasks while retaining the total and remaining count", () => {
     const tasks = Array.from({ length: 8 }, (_, index) => ({

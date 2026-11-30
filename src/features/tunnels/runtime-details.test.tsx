@@ -89,7 +89,7 @@ describe("runtime evidence", () => {
     expect(html).toContain(text("authPassword"));
     expect(html).toContain(`<summary>${text("forwardDiagnostics")}</summary>`);
     expect(html).toContain(text("runId"));
-    expect(html).toContain("1.0 KiB");
+    expect(html).toContain(`1.0 KiB/${text("unitSeconds")}`);
     expect(html).toContain("traffic-chart");
     const idle = renderToStaticMarkup(
       <RuntimeDetails

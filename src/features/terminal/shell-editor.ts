@@ -75,15 +75,39 @@ export function commandTranscript(
   const heading = promptSymbol(powershell) + " " + command;
   return output ? heading + "\n" + output : heading;
 }
-// The PTY screen includes the native prompt and submitted command.
+// Bash and zsh may paint a continuation prompt before a submitted hard newline.
+export function matchesCommandEcho(
+  line: string,
+  expected: string,
+  first: boolean,
+) {
+  if (first) {
+    if (line === "$ " + expected) return true;
+    // A ZLE redraw can leave the input one cell left of the original echo,
+    // with its final glyph repeated. Require the complete submitted line.
+    const redrawn = "$" + expected;
+    return (
+      !!expected && line.startsWith(redrawn) &&
+      line.slice(redrawn.length) === Array.from(expected).at(-1)
+    );
+  }
+  return line === expected || line.replace(/^[\w ()|-]*> /u, "") === expected;
+}
+
 export function commandOutput(command: string, screen: string) {
   if (!command) return screen;
-  const echo = "$ " + command;
-  return screen === echo
-    ? ""
-    : screen.startsWith(echo + "\n")
-      ? screen.slice(echo.length + 1)
-      : screen;
+  let start = 0;
+  for (const line of command.split("\n")) {
+    const newline = screen.indexOf("\n", start);
+    const end = newline < 0 ? screen.length : newline;
+    if (
+      start > screen.length ||
+      !matchesCommandEcho(screen.slice(start, end), line, start === 0)
+    )
+      return screen;
+    start = end + 1;
+  }
+  return screen.slice(start);
 }
 // CSS applies min(18lh, 46cqh) to the preview's border box.
 export function exceedsPreviewHeight(

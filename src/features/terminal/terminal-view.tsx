@@ -1,5 +1,9 @@
+import { useTerminalAgents } from "@/features/agent/access";
+import { invoke } from "@tauri-apps/api/core";
 import { CommandHistory } from "./archived-command";
+import { visiblePromptLine } from "./visible-prompt-line";
 import { CommandHeader, CommandEditor } from "./command-editor";
+import { PaneIdentity } from "./pane-identity";
 import {
   captureOutput,
   powerShellOutputEnd,
@@ -8,17 +12,26 @@ import {
   terminalTextRange,
   selectionFragments,
 } from "./terminal-output";
-import { commandOutput, exceedsPreviewHeight, promptSymbol } from "./shell-editor";
+import {
+  commandOutput,
+  exceedsPreviewHeight,
+  matchesCommandEcho,
+  promptSymbol,
+} from "./shell-editor";
+import { SudoPrompt } from "./sudo-prompt";
+import { clearObservedCommand, showObservedCommand, submittedPromptLine } from "./observed-command";
 import { useShellEditor } from "./use-shell-editor";
 import "./shell-editor.css";
 import { SearchInput } from "@/components/ui/search-input";
 import {
+  Fragment,
   useCallback,
   useMemo,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
+  type ComponentProps,
 } from "react";
 import { AnimatePresence } from "motion/react";
 import { Terminal } from "@xterm/xterm";
@@ -75,13 +88,17 @@ export default function TerminalView({
   session,
   clientId,
   controls,
+  identity,
   active,
   visible,
   onError,
+  busy = false,
 }: {
   session: TerminalSession;
   clientId: string;
   controls: Map<string, TerminalTabControls>;
+  identity: Omit<ComponentProps<typeof PaneIdentity>, "session" | "agentActions">;
+  busy?: boolean;
   active: boolean;
   visible: boolean;
   onError: (error: string) => void;
@@ -91,10 +108,64 @@ export default function TerminalView({
     terminalHost = useRef<HTMLDivElement>(null),
     terminal = useRef<Terminal | null>(null),
     search = useRef<SearchAddon | null>(null);
+  const turn = session.desktopInputTurn;
+  const readOnly = Boolean(session.agentName && !turn);
+  const agentDraft = !turn && session.phase === "running" ? session.agentDraft : undefined;
+  const canEdit = !readOnly || !!agentDraft;
+  const [editedDraft, setEditedDraft] = useState<{ id: string; line: string }>();
+  const [switching, setSwitching] = useState(false);
+  const switchingRef = useRef(false);
+  const pendingInput = useRef(Promise.resolve());
+  async function changeAgentInput(stop: boolean) {
+    if (switchingRef.current || (!stop && (!turn || !session.inputFinish))) return;
+    switchingRef.current = true;
+    setSwitching(true);
+    try {
+      await pendingInput.current;
+      if (stop) await bridge.takeOverAgentTerminal(session.id, clientId);
+      else if (turn) await bridge.cancelAgentTerminalInput(session.id, turn);
+    } catch (error) {
+      onError(String(error));
+    } finally {
+      switchingRef.current = false;
+      setSwitching(false);
+    }
+  }
+  async function actOnDraft(command: string | null) {
+    if (!agentDraft || switchingRef.current) return;
+    switchingRef.current = true;
+    setSwitching(true);
+    if (command !== null) nativeSubmitted.current = true;
+    try {
+      await bridge.agentTerminalDraft(session.id, clientId, agentDraft.id, command,
+        terminal.current?.modes.bracketedPasteMode ?? false);
+      setEditedDraft((edited) => edited?.id === agentDraft.id ? undefined : edited);
+    } catch (error) {
+      if (command !== null) nativeSubmitted.current = false;
+      onError(String(error));
+    } finally {
+      switchingRef.current = false;
+      setSwitching(false);
+    }
+  }
+  const agents = useTerminalAgents();
+  const nativeSubmitted = useRef(false);
+  const historyWrites = useRef(Promise.resolve());
+  const sudoFeedback = useRef<((text: string) => void) | null>(null);
   const shell = useShellEditor(
     session.id,
     session.finishedAt === null,
     onError,
+    ({command, cwd, output}, native) => {
+      const submitted = nativeSubmitted.current;
+      nativeSubmitted.current = false;
+      if (current.current.session.inputFinish || (native && !current.current.session.agentName && !submitted)) return;
+      if (new TextEncoder().encode(command).length > 16384) return;
+      const excerpt = output.slice(-32768);
+      historyWrites.current = historyWrites.current.then(() => invoke<void>("record_terminal_command", { id: session.id, clientId, command, cwd, output: excerpt,
+        truncated: excerpt.length !== output.length || output.split("\n").length >= 5000,
+      })).catch(e => onError(String(e)));
+    },
   );
   const rawCommand = useRef({ markedPrompt: false, running: false });
   const shellRef = useRef(shell);
@@ -116,6 +187,7 @@ export default function TerminalView({
         clearTimeout(timeout);
       }
     };
+    if (readOnly) return;
     controls.set(session.id, {
       logout,
       atPrompt: () => shellRef.current.atPrompt(),
@@ -127,10 +199,12 @@ export default function TerminalView({
     return () => {
       controls.delete(session.id);
     };
-  }, [controls, session.id]);
+  }, [controls, session.id, readOnly]);
   const transcript = useRef<HTMLDivElement>(null);
+  const readingFoldedCommand = useRef<number | null>(null);
   const focusInput = useCallback(() => {
-    if (shellRef.current.editing) shellRef.current.focus();
+    const field = shellRef.current.editorInput.current;
+    if (field && !field.readOnly) shellRef.current.focus();
     else terminal.current?.focus();
   }, []);
   const menuSelection = useRef("");
@@ -182,9 +256,11 @@ export default function TerminalView({
   };
   const clearScreen = () => {
     shellRef.current.clear();
+    if (!readOnly) historyWrites.current = historyWrites.current.then(() => invoke<void>("clear_terminal_commands", {id: session.id, clientId})).catch(e => onError(String(e)));
     terminal.current?.clear();
   };
   const pasteText = (value: string) => {
+    if (!canEdit) return;
     const input = shellRef.current.editorInput.current;
     if (!input) {
       terminal.current?.paste(value);
@@ -257,13 +333,25 @@ export default function TerminalView({
   }, [shell.blocks, shell.running]);
   const liveCommandFolded =
     !!shell.running && shell.foldedCommands.get(shell.running.id);
-  const screenHidden = shell.editing || (liveCommandFolded && !fullScreen);
+  const [echoedLine, setEchoedLine] = useState<string | null>(null);
+  const showObservedInput = shell.nativePrompt && echoedLine !== null && !fullScreen &&
+    session.finishedAt === null && (readOnly || (session.inputFinish !== "key" && echoedLine === ""));
+  const nativeInput = useRef<((line: string, action: "run" | "raw" | "complete") => void) | null>(null);
+  const screenHidden = showObservedInput || shell.editing || (liveCommandFolded && !fullScreen);
   const liveCommand =
     !fullScreen && !liveCommandFolded && shell.running?.command
       ? shell.running
       : null;
   const liveFolded =
     !!liveCommand && !!shell.limitedOutputs.get(liveCommand.id);
+  // Offsets belong to a command, including when its live grid becomes archived text.
+  const previewPositions = useRef(new Map<number, number>());
+  useEffect(() => {
+    const retained = new Set(shell.blocks.map(block => block.id));
+    if (shell.running) retained.add(shell.running.id);
+    for (const id of previewPositions.current.keys())
+      if (!retained.has(id)) previewPositions.current.delete(id);
+  }, [shell.blocks, shell.running]);
   const [ready, setReady] = useState(false);
   useLayoutEffect(() => {
     // The integrated editor and transcript expose their own accessible text.
@@ -291,24 +379,36 @@ export default function TerminalView({
       return;
     const grid = screen.querySelector<HTMLElement>(".xterm-screen");
     const scroller = liveFolded ? viewport : pane;
+    const positions = previewPositions.current;
+    let initialPosition = liveFolded ? positions.get(liveCommand.id) ?? 0 : undefined;
+    const commandLines = liveCommand.command.split("\n");
     let frame = 0;
     // Move the PTY grid through the retained rows without resizing the remote terminal.
     const sync = () => {
       const buf = term.buffer.active;
       if (buf.type !== "normal" || !grid?.offsetHeight) return;
       const cell = grid.offsetHeight / term.rows;
-      const expected = "$ " + liveCommand.command;
-      let echo = "",
-        echoRows = liveCommand.powershell ? powerShellOutputStart(term) : 0;
-      for (let i = 0; !liveCommand.powershell && i < buf.length; i++) {
-        const line = buf.getLine(i);
-        if (!line) break;
-        if (i && !line.isWrapped) echo += "\n";
-        echo += line.translateToString(!buf.getLine(i + 1)?.isWrapped);
-        if (!echo || !expected.startsWith(echo)) break;
-        echoRows++;
-        if (echo === expected) break;
+      let echoRows = 0;
+      if (liveCommand.powershell) {
+        echoRows = powerShellOutputStart(term);
+      } else {
+        let logicalLine = "";
+        let index = 0;
+        for (let row = 0; row < buf.length && index < commandLines.length; row++) {
+          const line = buf.getLine(row);
+          if (!line) break;
+          const wraps = buf.getLine(row + 1)?.isWrapped;
+          logicalLine += line.translateToString(!wraps);
+          if (row === 0 && !logicalLine.startsWith("$")) break;
+          if (wraps) continue;
+          if (!matchesCommandEcho(logicalLine, commandLines[index], index === 0))
+            break;
+          echoRows = row + 1;
+          logicalLine = "";
+          index++;
+        }
       }
+      const oldTop = scroller.scrollTop;
       const atEnd =
         scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop < 2;
       let visibleRows = term.rows;
@@ -320,23 +420,28 @@ export default function TerminalView({
         )
           visibleRows--;
       }
-      const gridHeight = screen.offsetHeight + (buf.baseY - echoRows) * cell;
-      const contentHeight = Math.max(
+      const gridInset =
+        grid.getBoundingClientRect().top - screen.getBoundingClientRect().top;
+      const gridHeight =
+        screen.offsetHeight - gridInset + (buf.baseY - echoRows) * cell;
+      // Empty rows below the cursor must not push a short result under its sticky header.
+      const height = Math.max(
         0,
         gridHeight - (term.rows - visibleRows) * cell,
       );
       viewport.toggleAttribute(
         "data-long-output",
         exceedsPreviewHeight(
-          contentHeight,
+          height,
           pane.clientHeight,
           parseFloat(getComputedStyle(header).lineHeight),
         ),
       );
-      const height = liveFolded ? contentHeight : Math.max(0, gridHeight);
-      if (output.style.height !== height + "px") {
-        output.style.height = height + "px";
-        if (atEnd) scroller.scrollTop = scroller.scrollHeight;
+      const resized = output.style.height !== height + "px";
+      if (resized) output.style.height = height + "px";
+      if (resized || initialPosition !== undefined) {
+        scroller.scrollTop = initialPosition ?? (atEnd ? scroller.scrollHeight : oldTop);
+        initialPosition = undefined;
       }
       screen.style.top = (liveFolded ? 0 : header.clientHeight) + "px";
       const outputTop = output.getBoundingClientRect().top;
@@ -355,7 +460,7 @@ export default function TerminalView({
         0,
         Math.min(covered, height - screen.offsetHeight),
       );
-      screen.style.transform = `translateY(${(row - echoRows) * cell - stickyOffset}px)`;
+      screen.style.transform = `translateY(${(row - echoRows) * cell - stickyOffset - gridInset}px)`;
     };
     const schedule = () => {
       if (!frame)
@@ -368,7 +473,12 @@ export default function TerminalView({
     // wheel handler can consume it. The alternate screen keeps native input.
     const wheel = (event: WheelEvent) => event.stopPropagation();
     output.addEventListener("wheel", wheel, { capture: true, passive: true });
-    scroller.addEventListener("scroll", sync, { passive: true });
+    const onScroll = () => {
+      if (liveFolded && viewport.clientHeight && viewport.scrollHeight > viewport.clientHeight)
+        positions.set(liveCommand.id, viewport.scrollTop);
+      sync();
+    };
+    scroller.addEventListener("scroll", onScroll, { passive: true });
     const watchers = [term.onWriteParsed(schedule), term.onResize(schedule)];
     const observer = new ResizeObserver(schedule);
     observer.observe(header);
@@ -378,7 +488,7 @@ export default function TerminalView({
       cancelAnimationFrame(frame);
       observer.disconnect();
       watchers.forEach((w) => w.dispose());
-      scroller.removeEventListener("scroll", sync);
+      scroller.removeEventListener("scroll", onScroll);
       output.removeEventListener("wheel", wheel, true);
       viewport.removeAttribute("data-long-output");
       output.style.height = "";
@@ -514,10 +624,28 @@ export default function TerminalView({
     try {
       await navigator.clipboard.writeText(selected);
     } catch {
-      onError("clipboardFallback");
+      // The menu owns focus, so the native copy event needs the saved terminal selection.
+      let handled = false;
+      const writeSelection = (event: ClipboardEvent) => {
+        if (!event.clipboardData) return;
+        event.clipboardData.setData("text/plain", selected);
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        handled = true;
+      };
+      document.addEventListener("copy", writeSelection, true);
+      try {
+        if (!document.execCommand("copy") || !handled)
+          onError("clipboardFallback");
+      } catch {
+        onError("clipboardFallback");
+      } finally {
+        document.removeEventListener("copy", writeSelection, true);
+      }
     }
   };
   const reviewPaste = (text: string) => {
+    if (!canEdit) return;
     if (new TextEncoder().encode(text).length > 256 * 1024) {
       onError("error.inputLimit");
       return;
@@ -526,6 +654,7 @@ export default function TerminalView({
     else pasteText(text);
   };
   const pasteClipboard = async () => {
+    if (!canEdit) return;
     try {
       reviewPaste(await navigator.clipboard.readText());
     } catch {
@@ -563,9 +692,10 @@ export default function TerminalView({
       if (disposed) return;
       let pendingBytes = 0,
         inputSequence = 0,
-        lastFrame = 0,
+        lastFrame: number | undefined,
         failedInput = false;
       let queue = Promise.resolve();
+      let failedTurn: string | undefined;
       const reduced = matchMedia("(prefers-reduced-motion: reduce)");
       Terminal.strings.promptLabel = current.current.t("input");
       Terminal.strings.tooMuchOutput = current.current.t(
@@ -575,6 +705,7 @@ export default function TerminalView({
         cols: session.cols,
         rows: session.rows,
         scrollback: 5000,
+        disableStdin: Boolean(current.current.session.agentName && !current.current.session.desktopInputTurn),
         rightClickSelectsWord: false,
         fontSize: 13,
         fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
@@ -604,10 +735,12 @@ export default function TerminalView({
       terminal.current = term;
       search.current = finder;
       setReady(true);
-      const send = (bytes: Uint8Array) => {
+      let submittedTurn: string | null | undefined;
+      const send = (bytes: Uint8Array, submit = false) => {
+        const inputTurn = current.current.session.desktopInputTurn;
         if (
           disposed ||
-          failedInput ||
+          (current.current.session.agentName && (!inputTurn || inputTurn === failedTurn || inputTurn === submittedTurn || switchingRef.current)) || failedInput ||
           current.current.session.finishedAt !== null
         )
           return false;
@@ -615,14 +748,19 @@ export default function TerminalView({
           current.current.onError("error.inputLimit");
           return false;
         }
+        if (submit) submittedTurn = inputTurn;
         pendingBytes += bytes.length;
         for (let start = 0; start < bytes.length; start += 4096) {
           const part = [...bytes.slice(start, start + 4096)];
           queue = queue
             .then(async () => {
-              if (disposed || failedInput) return;
+              if (disposed || failedInput || (inputTurn && inputTurn === failedTurn)) return;
               const sequence = inputSequence + 1;
               try {
+                if (inputTurn) {
+                  await bridge.agentTerminalDesktopInput(session.id, inputTurn, part, submit);
+                  return;
+                }
                 await bridge.terminalInput(
                   session.id,
                   clientId,
@@ -630,9 +768,14 @@ export default function TerminalView({
                   part,
                 );
                 inputSequence = sequence;
-              } catch {
-                failedInput = true;
+              } catch (error) {
+                if (String(error) === "takeoverRequired") return;
                 current.current.onError("error.inputFailed");
+                if (inputTurn) {
+                  failedTurn = inputTurn;
+                  return;
+                }
+                failedInput = true;
                 void bridge.closeTerminal(session.id, clientId).catch(() => {});
               }
             })
@@ -640,6 +783,7 @@ export default function TerminalView({
               pendingBytes -= part.length;
             });
         }
+        pendingInput.current = queue;
         return true;
       };
       shellRef.current.send.current = (text) =>
@@ -659,7 +803,49 @@ export default function TerminalView({
         rawCommand.current.running = false;
         send(new TextEncoder().encode(`#oria ack ${revision} \n`));
       };
+      let nativeSymbol: string | undefined;
+      let nativeDraftSent = false;
+      const releaseObservedLine = () => {
+        nativeSymbol = undefined;
+        setEchoedLine(null);
+      };
+      const clearObserved = () => clearObservedCommand(session.id);
+      const nativeFeed = term.onLineFeed(() => {
+        if (nativeSymbol) {
+          const command = submittedPromptLine(term, nativeSymbol);
+          shellRef.current.nativeCommand.current = command;
+          const currentSession = current.current.session;
+          if (command && currentSession.agentName && !currentSession.desktopInputTurn) showObservedCommand({ session: session.id, host: session.hostId, name: currentSession.agentName, command });
+        }
+        releaseObservedLine();
+      });
+      const nativeDisplay = term.onWriteParsed(() => {
+        setEchoedLine(nativeSymbol && !nativeDraftSent ? visiblePromptLine(term, nativeSymbol) : null);
+      });
+      nativeInput.current = (line, action) => {
+        if (!nativeSymbol || visiblePromptLine(term, nativeSymbol) !== "" ||
+          current.current.session.inputFinish === "key" || (current.current.session.agentName && !current.current.session.desktopInputTurn)) return;
+        if (nativeDraftSent) return;
+        nativeDraftSent = true;
+        setEchoedLine(null);
+        if (action === "run") nativeSubmitted.current = true;
+        if (action === "raw") {
+          send(new TextEncoder().encode(line));
+        } else if (action === "complete" && !/[\x00-\x1f\x7f]/.test(line)) {
+          // Deliver the line and Tab as one edit to the remote readline.
+          send(new TextEncoder().encode(line + "\t"));
+        } else {
+          if (line) term.paste(line);
+          send(new Uint8Array([action === "run" ? 13 : 9]), action === "run" && current.current.session.inputFinish === "enter");
+        }
+        term.focus();
+      };
       const shellMessages = term.parser.registerOscHandler(6973, (data) => {
+        if (data.startsWith(session.id + ";nativePrompt;") || data.startsWith(session.id + ";nativePowerShell;")) {
+          nativeSymbol = promptSymbol(data.startsWith(session.id + ";nativePowerShell;"));
+          nativeDraftSent = false;
+          clearObserved();
+        }
         if (current.current.session.serviceId) return false;
         if (
           powerShellEditor && windowsStartup &&
@@ -699,6 +885,7 @@ export default function TerminalView({
       const vscodeMarkers = term.parser.registerOscHandler(633, markCommand);
       const alternate = term.buffer.onBufferChange((buffer) => {
         setFullScreen(buffer.type === "alternate");
+        if (buffer.type === "alternate") releaseObservedLine();
         const view = shellRef.current;
         if (
           buffer.type === "alternate" &&
@@ -707,9 +894,25 @@ export default function TerminalView({
         )
           view.toggleCommand(view.running.id);
       });
+      // onKey precedes the corresponding onData synchronously. Paste, IME
+      // composition and terminal-generated replies must not submit a turn.
+      let finishingKey: string | undefined;
+      const keys = term.onKey(({ key, domEvent }) => {
+        const mode = current.current.session.inputFinish;
+        finishingKey = undefined;
+        if (!mode || domEvent.isComposing || domEvent.keyCode === 229 || domEvent.repeat ||
+            domEvent.ctrlKey || domEvent.altKey || domEvent.metaKey) return;
+        const enter = domEvent.key === "Enter" && (key === "\r" || key === "\n");
+        const choice = mode === "key" && [...key].length === 1 && key === domEvent.key && key >= " ";
+        if (enter || choice) finishingKey = key;
+      });
       const data = term.onData((text) => {
+        const submit = finishingKey === text;
+        finishingKey = undefined;
+        if (!send(new TextEncoder().encode(text), submit)) return;
+        if (!current.current.session.inputFinish && nativeSymbol && text.includes("\r")) nativeSubmitted.current = true;
+        sudoFeedback.current?.(text);
         if (
-          send(new TextEncoder().encode(text)) &&
           (rawCommand.current.markedPrompt || shellRef.current.prompt) &&
           text.includes("\r")
         ) {
@@ -878,8 +1081,8 @@ export default function TerminalView({
             return;
           const proposed = fit.proposeDimensions();
           if (!proposed) return;
-          const cols = Math.max(2, Math.min(500, proposed.cols)),
-            rows = Math.max(1, Math.min(300, proposed.rows));
+          const cols = Math.max(2, Math.min(500, proposed.cols));
+          const rows = Math.max(1, Math.min(300, proposed.rows));
           nextFit = performance.now() + 80;
           if (term.cols !== cols || term.rows !== rows)
             term.resize(cols, rows);
@@ -893,9 +1096,9 @@ export default function TerminalView({
       resize();
       const channel = new bridge.Channel<TerminalFrame>();
       channel.onmessage = (frame) => {
-        if (disposed || frame.id !== session.id || frame.sequence <= lastFrame)
+        if (disposed || frame.id !== session.id || (lastFrame !== undefined && frame.sequence <= lastFrame))
           return;
-        if (frame.sequence !== lastFrame + 1) {
+        if (lastFrame !== undefined && frame.sequence !== lastFrame + 1) {
           current.current.onError("error.outputGap");
           void bridge.closeTerminal(session.id, clientId).catch(() => {});
           return;
@@ -911,11 +1114,9 @@ export default function TerminalView({
               .catch(() => current.current.onError("error.outputGap"));
         });
       };
-      void bridge
-        .attachTerminal(session.id, clientId, channel)
-        .catch((error) => {
-          if (!disposed) current.current.onError(String(error));
-        });
+      void bridge.attachTerminal(session.id, clientId, channel).catch((error) => {
+        if (!disposed) current.current.onError(String(error));
+      });
       cleanup = () => {
         requestFit.current = null;
         clearTimeout(fitTimer);
@@ -924,10 +1125,15 @@ export default function TerminalView({
         reduced.removeEventListener("change", onReduced);
         element.removeEventListener("paste", onPaste, true);
         shellRef.current.send.current = null;
+        clearObserved();
+        nativeInput.current = null;
+        nativeFeed.dispose();
+        nativeDisplay.dispose();
         shellMessages.dispose();
         commandMarkers.dispose();
         vscodeMarkers.dispose();
         alternate.dispose();
+        keys.dispose();
         data.dispose();
         binary.dispose();
         clipboardGuard.dispose();
@@ -1001,8 +1207,8 @@ export default function TerminalView({
     let frame = 0;
     const focusBlank = () => {
       const input = shellRef.current.editorInput.current;
-      if (!input || !shellRef.current.editing) {
-        terminal.current?.focus();
+      if (!input || input.readOnly) {
+        focusInput();
         return;
       }
       const start = input.selectionStart,
@@ -1119,18 +1325,79 @@ export default function TerminalView({
       window.removeEventListener("focus", recover);
       document.removeEventListener("visibilitychange", recover);
     };
-  }, [visible, session.phase, showSearch, paste, menuOpen, shell.editing]);
+  }, [visible, session.phase, showSearch, paste, menuOpen, shell.editing, focusInput]);
   useEffect(() => {
     if (terminal.current)
-      terminal.current.options.disableStdin = session.finishedAt !== null;
-  }, [session.finishedAt]);
+      terminal.current.options.disableStdin = readOnly || session.finishedAt !== null;
+    const field = document.activeElement;
+    const editingElsewhere = field?.matches("input, textarea, [contenteditable=true]") &&
+      field !== shellRef.current.editorInput.current && !terminal.current?.element?.contains(field) && !field.matches("[readonly]");
+    if (turn && active && visible && !editingElsewhere && !document.querySelector('[aria-modal="true"]')) focusInput();
+  }, [session.finishedAt, readOnly, turn, active, visible, ready, showObservedInput, focusInput]);
+  const draftId = agentDraft?.id;
+  const previousDraft = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (previousDraft.current === draftId) return;
+    previousDraft.current = draftId;
+    const field = document.activeElement;
+    if (active && visible && !showSearch && paste === null && !menuOpen &&
+        (field === document.body || field === terminal.current?.textarea) &&
+        !window.getSelection()?.toString() && !terminal.current?.hasSelection() &&
+        !document.querySelector('[role="dialog"][data-open], [role="alertdialog"][data-open]')) {
+      focusInput();
+    }
+  }, [draftId, active, visible, showSearch, paste, menuOpen, focusInput]);
   useEffect(() => {
     const el = transcript.current;
-    if (visible && el && shell.prompt && !window.getSelection()?.toString())
-      el.scrollTop = el.scrollHeight;
+    if (visible && el && shell.prompt && !window.getSelection()?.toString()) {
+      const keepPosition = shell.editing && readingFoldedCommand.current === latestCommand;
+      if (!keepPosition) el.scrollTop = el.scrollHeight;
+      readingFoldedCommand.current = null;
+    }
   }, [shell.editing, visible, shell.prompt]);
+  const showCommandEditor = (showObservedInput || (!readOnly && shell.editing)) && session.finishedAt === null && shell.prompt;
+  const editorShortcut = (action: NonNullable<ReturnType<typeof terminalShortcutAction>>) => {
+    if (action === "find") openSearch();
+    else if (action === "clear") clearScreen();
+    else if (action === "paste") void pasteClipboard();
+    else openContextMenu();
+  };
+  const draftInput = agentDraft && (
+    <CommandEditor key={agentDraft.id} inputRef={shell.editorInput}
+      cwd={shell.prompt?.cwd ?? ""} powershell={shell.prompt?.powershell}
+      profile={shell.prompt?.completionProfile} history={shell.history} visible={active}
+      review={reviewPaste} shortcut={editorShortcut}
+      submit={(value) => void actOnDraft(value.trim() ? value : null)}
+      agentDraft={{
+        line: editedDraft?.id === agentDraft.id ? editedDraft.line : agentDraft.command,
+        pending: switching,
+        change: (line) => setEditedDraft({ id: agentDraft.id, line }),
+        clear: () => void actOnDraft(null),
+      }} />
+  );
   return (
     <div className="ssh-terminal-view">
+      <PaneIdentity {...identity} session={session} agentActions={session.agentName && (
+        <>
+          {session.inputFinish && (
+            <span className="terminal-session-notice" role="status" title={t("agentRequestsInput", { name: session.agentName })}>
+              {t("agentRequestsInput", { name: session.agentName })}
+            </span>
+          )}
+          {turn && session.inputFinish && (
+            <Button type="button" size="xs" disabled={busy || switching || session.phase !== "running"}
+              onClick={() => void changeAgentInput(false)}>
+              {t("cancel")}
+            </Button>
+          )}
+          <Button type="button" size="xs" variant="ghost" className="max-w-[60%]"
+            title={t("takeOverAgent", { name: session.agentName })}
+            disabled={busy || switching || session.phase !== "running"}
+            onClick={() => void changeAgentInput(true)}>
+            <span className="truncate">{t("takeOverAgent", { name: session.agentName })}</span>
+          </Button>
+        </>
+      )} />
       {showSearch && (
         <div
           className="terminal-search-bar"
@@ -1195,6 +1462,13 @@ export default function TerminalView({
         data-command-running={!!shell.running?.command || undefined}
         data-text-selection={highlights.length > 0 || undefined}
         ref={transcript}
+        onScroll={event => {
+          const pane = event.currentTarget;
+          if (liveCommand && pane.clientHeight) {
+            const awayFromEnd = pane.scrollHeight - pane.clientHeight - pane.scrollTop >= 2;
+            readingFoldedCommand.current = liveFolded && awayFromEnd ? liveCommand.id : null;
+          }
+        }}
       >
         <ContextMenu
           open={menuOpen}
@@ -1237,6 +1511,7 @@ export default function TerminalView({
           >
             <CommandHistory
               blocks={shell.blocks}
+              previewPositions={previewPositions.current}
               pane={transcript}
               latestCommand={latestCommand}
               foldedCommands={shell.foldedCommands}
@@ -1253,7 +1528,7 @@ export default function TerminalView({
               data-output-folded={liveFolded || undefined}
             >
               <div className="shell-sticky">
-                {shell.prompt && (shell.editing || shell.running) && (
+                {shell.prompt && (shell.editing || shell.running || shell.nativePrompt) && (
                   <CommandHeader
                     key={shell.running?.id ?? "draft"}
                     copy={copy}
@@ -1298,34 +1573,28 @@ export default function TerminalView({
                     }
                   />
                 )}
-                {shell.editing &&
-                  session.finishedAt === null &&
-                  shell.prompt && (
+                {showCommandEditor && (draftInput || (
                     <CommandEditor
-                      query={shell.query}
+                      key={showObservedInput ? turn ?? (readOnly ? "observer" : "owner") : "editor"}
+                      observedLine={showObservedInput && readOnly ? echoedLine ?? "" : undefined}
+                      nativeComplete={showObservedInput && !readOnly ? (line) => nativeInput.current?.(line, "complete") : undefined}
+                      query={showObservedInput ? undefined : shell.query}
                       history={shell.history}
                       inputRef={shell.editorInput}
-                      cwd={shell.prompt.cwd}
-                      powershell={shell.prompt.powershell}
-                      profile={shell.prompt.completionProfile}
+                      cwd={showCommandEditor.cwd}
+                      powershell={showCommandEditor.powershell}
+                      profile={showCommandEditor.completionProfile}
                       visible={active}
                       submit={(value) =>
-                        terminal.current &&
-                        shell.release(value, false, terminal.current)
+                        showObservedInput ? nativeInput.current?.(value, "run") : terminal.current && shell.release(value, false, terminal.current)
                       }
                       raw={(value) =>
-                        terminal.current &&
-                        shell.release(value, true, terminal.current)
+                        showObservedInput ? nativeInput.current?.(value, "raw") : terminal.current && shell.release(value, true, terminal.current)
                       }
                       review={reviewPaste}
-                      shortcut={(action) => {
-                        if (action === "find") openSearch();
-                        else if (action === "clear") clearScreen();
-                        else if (action === "paste") void pasteClipboard();
-                        else openContextMenu();
-                      }}
+                      shortcut={editorShortcut}
                     />
-                  )}
+                  ))}
                 {liveCommand && (
                   <pre
                     className="shell-command"
@@ -1352,9 +1621,15 @@ export default function TerminalView({
                     }
                   >
                     <div ref={terminalHost} className="shell-terminal-grid" />
+                    {ready && session.finishedAt === null && (
+                      <SudoPrompt terminal={terminal.current} local={!!session.local} feedback={sudoFeedback} />
+                    )}
                   </div>
                 </div>
               </div>
+              {!showCommandEditor && draftInput && (
+                <div className="shell-agent-draft-fallback">{draftInput}</div>
+              )}
             </div>
           </ContextMenuTrigger>
           {highlights.length > 0 && (
@@ -1430,7 +1705,7 @@ export default function TerminalView({
               </ContextMenuShortcut>
             </ContextMenuItem>
             <ContextMenuItem
-              disabled={session.phase !== "running" || !ready}
+              disabled={!canEdit || session.phase !== "running" || !ready}
               onClick={() => void pasteClipboard()}
             >
               <ClipboardPasteIcon aria-hidden="true" />
@@ -1439,6 +1714,34 @@ export default function TerminalView({
                 {mac ? "⌘V" : "Ctrl+Shift+V"}
               </ContextMenuShortcut>
             </ContextMenuItem>
+            {!session.agentName && agents?.map(agent => {
+              const shared = session.local && session.historyReader === agent.id;
+              const localAllowed = agent.localAccess !== "deny";
+              const canShare = session.local && (shared || localAllowed && agent.effectiveLocal.terminalread !== "deny");
+              const loginId = session.loginId ?? `primary:${session.hostId}`;
+              const account = agent.accountPolicies[session.hostId]?.accounts.find(
+                item => item.id === loginId,
+              );
+              const canDelegate = session.phase === "running" && (session.local
+                ? localAllowed && agent.effectiveLocal.terminalattach !== "deny"
+                : account?.canDelegateTerminal === true);
+              const shareWith = async (historyOnly: boolean) => {
+                setSwitching(true);
+                try {
+                  await historyWrites.current;
+                  if (historyOnly) await invoke("share_local_terminal_history", {id:session.id,clientId,agent:shared ? null : agent.id});
+                  else await invoke("delegate_terminal", {id:session.id,clientId,agent:agent.id,atPrompt:shellRef.current.atPrompt() && !shellRef.current.nativePrompt});
+                } catch (e) {onError(String(e));} finally {setSwitching(false);}
+              };
+              return <Fragment key={agent.id}>
+                {canShare && <ContextMenuItem disabled={switching || busy} onClick={() => void shareWith(true)}>
+                  {t(shared ? "stopSharingHistory" : "shareHistory", {name:agent.name})}
+                </ContextMenuItem>}
+                {canDelegate && <ContextMenuItem disabled={switching || busy} onClick={() => void shareWith(false)}>
+                  {t("delegateTerminal", {name:agent.name})}
+                </ContextMenuItem>}
+              </Fragment>;
+            })}
             <ContextMenuItem disabled={!ready} onClick={openSearch}>
               <SearchIcon aria-hidden="true" />
               {t("find")}

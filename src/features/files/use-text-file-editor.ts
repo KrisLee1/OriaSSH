@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "@/components/ui/toast";
-import { formatNativeMessage } from "@/lib/native-message";
+import { formatUiError } from "@/lib/ui-message";
 import { api, displayPath, type TextDocument } from "./api";
 
 export function useTextFileEditor(
@@ -27,9 +27,7 @@ export function useTextFileEditor(
       typeof error === "object" && error && "code" in error
         ? (error as { code: string; temporary?: string })
         : { code: String(error) };
-    const description = t(detail.code, {
-      defaultValue: formatNativeMessage(detail.code),
-    });
+    const description = formatUiError(detail.code, t);
     toast.add({
       type: "error",
       title: t("title"),

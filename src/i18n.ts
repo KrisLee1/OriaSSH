@@ -1,7 +1,8 @@
-import i18n from "i18next";
+import i18n, { type BackendModule } from "i18next";
 import { initReactI18next } from "react-i18next";
 import {
-  resources,
+  loadLocaleResource,
+  localeNamespaces,
   resolveLanguage,
   supportedLanguages,
 } from "./i18n-resources";
@@ -18,17 +19,6 @@ function storedLanguage() {
 }
 const initialLanguage = resolveLanguage(storedLanguage());
 
-void i18n.use(initReactI18next).init({
-  resources,
-  lng: initialLanguage,
-  fallbackLng: "en",
-  supportedLngs: supportedLanguages,
-  load: "currentOnly",
-  defaultNS: "common",
-  returnEmptyString: false,
-  interpolation: { escapeValue: false },
-});
-
 function applyLanguage(language: string) {
   const resolved = resolveLanguage(language);
   if (typeof document !== "undefined") document.documentElement.lang = resolved;
@@ -39,7 +29,29 @@ function applyLanguage(language: string) {
     // A blocked preferences store must not prevent a language change.
   }
 }
-applyLanguage(initialLanguage);
 i18n.on("languageChanged", applyLanguage);
+
+const localBackend: BackendModule = {
+  type: "backend",
+  init() {},
+  read(language, namespace, done) {
+    void loadLocaleResource(language, namespace).then(
+      (resource) => done(null, resource),
+      (error: Error) => done(error, null),
+    );
+  },
+};
+
+export const i18nReady = i18n.use(localBackend).use(initReactI18next).init({
+  lng: initialLanguage,
+  fallbackLng: "en",
+  supportedLngs: supportedLanguages,
+  load: "currentOnly",
+  ns: localeNamespaces,
+  defaultNS: "common",
+  initAsync: false,
+  returnEmptyString: false,
+  interpolation: { escapeValue: false },
+});
 
 export default i18n;

@@ -1,3 +1,4 @@
+import { AgentAccess, AgentNotifications, AgentActivity, useAgentCanvas, type AgentCanvasAction } from "./features/agent/access";
 import { FileTransferEdge, FileTransferPorts } from "./features/files/transfer-edge";
 import { FileTransferStatus, useFileActivities } from "./features/files/transfer-state";
 import { projectFileEdges } from "./features/files/transfer-graph";
@@ -5,9 +6,10 @@ import { useFileEdgePresence } from "./features/files/use-file-edge-presence";
 import { wireTravelMs } from "./features/tunnels/wire-power";
 import { FileWorkspaceProvider, OpenFilesButton } from "./features/files/file-workspace";
 import { NativeLanguageSync } from "@/components/language/native-language-sync";
-import { mergeSnapshot } from "@/lib/snapshot-state";
+import { mergeMetrics, mergeSnapshot } from "@/lib/snapshot-state";
 import { FirstUsePreferences } from "@/components/settings/first-use-preferences";
 import { formatNativeMessage, nativeMessageKey } from "@/lib/native-message";
+import { formatUiError } from "@/lib/ui-message";
 import { ConfigExportDialog } from "@/features/tunnels/config-export";
 import {
   TerminalWorkspaceProvider,
@@ -119,7 +121,6 @@ import { RuntimeDetails } from "./features/tunnels/runtime-details";
 import { bytes } from "./features/tunnels/runtime-format";
 import { runtimeStatus } from "./features/tunnels/runtime-status";
 import { ActivityView } from "./features/tunnels/activity-view";
-import { WorkspaceActions } from "./features/tunnels/workspace-actions";
 import { ImportConfig } from "./features/tunnels/import-config";
 import { ConnectionIcon } from "./features/tunnels/connection-icon";
 import { ConnectionEdge } from "./features/tunnels/connection-edge";
@@ -137,8 +138,6 @@ import {
   hostForwardDraft,
   serviceLocalForward,
   localForwardServiceIds,
-  oppositeSide,
-  serviceEndpointSide,
   availableHostPosition,
   type CanvasPoint,
   type HostPlacement,
@@ -153,7 +152,7 @@ import {
   readCanvasLayout,
   canvasPortId,
   canvasPortSize,
-  localPortSide,
+  connectionPortSides,
   localCardSize,
   localPortOffsets,
   reconcileCanvasNodes,
@@ -166,7 +165,7 @@ import {
   jumpHosts,
 } from "./features/tunnels/rule-model";
 import * as bridge from "./lib/bridge";
-import type { Host, HostDeletionImpact, RemoteService, Rule, Runtime, Snapshot, BatchResult, ConfigExportMode } from "./types";
+import type { Host, HostDeletionImpact, RemoteService, Rule, Runtime, RuntimeMetrics, Snapshot, BatchResult, ConfigExportMode } from "./types";
 import i18n from "./i18n";
 import {
   canvasHostGroups,
@@ -222,20 +221,42 @@ function useSnapshot() {
   );
   useEffect(() => {
     let disposed = false;
-    const sub = bridge.desktop
-      ? listen<Snapshot>("tunnel://snapshot", (e) => {
-          if (!disposed) accept(e.payload);
-        })
-      : Promise.resolve(() => {});
-    void sub
+    let initialRead = true;
+    const earlyMetrics = new Map<string, RuntimeMetrics>();
+    const subscriptions = bridge.desktop ? [
+      listen<Snapshot>("tunnel://snapshot", ({ payload }) => {
+        if (!disposed) accept(payload);
+      }),
+      listen<RuntimeMetrics[]>("tunnel://metrics", ({ payload }) => {
+        if (disposed) return;
+        if (initialRead) {
+          for (const item of payload) {
+            const key = item.runId + ":" + item.ruleId;
+            if (item.metricsRevision > (earlyMetrics.get(key)?.metricsRevision ?? 0))
+              earlyMetrics.set(key, item);
+          }
+        }
+        setData((previous) => mergeMetrics(previous, payload));
+      }),
+    ] : [];
+    void Promise.all(subscriptions)
       .then(() => bridge.snapshot())
       .then((next) => {
-        if (!disposed) accept(next);
+        if (disposed) return;
+        const metrics = [...earlyMetrics.values()];
+        setData((previous) => mergeMetrics(mergeSnapshot(previous, next), metrics));
       })
-      .catch((e) => setError(String(e)));
+      .catch((e) => {
+        if (!disposed) setError(String(e));
+      })
+      .finally(() => {
+        initialRead = false;
+        earlyMetrics.clear();
+      });
     return () => {
       disposed = true;
-      void sub.then((stop) => stop());
+      for (const subscription of subscriptions)
+        void subscription.then((stop) => stop()).catch(() => {});
     };
   }, [accept]);
   return { data, accept, error, setError };
@@ -302,10 +323,11 @@ export function App() {
   const [addedInSession, setAddedInSession] = useState<string[]>([]);
   const portFocus = useRef<"bind" | "target" | null>(null);
   const [ruleDraft, setRuleDraft] = useState<Rule | null>(null);
-  const [ruleServiceSelection, setRuleServiceSelection] = useState<{
-    draft: Rule;
-    ids: string[];
-  } | null>(null);
+  const [ruleServiceIds, setRuleServiceIds] = useState<string[]>();
+  const closeRuleEditor = () => {
+    setRuleDraft(null);
+    setRuleServiceIds(undefined);
+  };
   const [focusRuleId, setFocusRuleId] = useState("");
   const [hostFromRule, setHostFromRule] = useState(false);
   const [authHostId, setAuthHostId] = useState<string | null>(null);
@@ -344,12 +366,7 @@ export function App() {
     }
     toast.add({
       id: "app-error",
-      title:
-        error === "updateInstalling"
-          ? i18n.t("phase.installing", { ns: "updater" })
-          : formatNativeMessage(
-              i18n.t(`error.${error}`, { ns: "terminal", defaultValue: error }),
-            ),
+      title: formatUiError(error, t, "terminal"),
       type: "error",
       priority: "high",
       timeout: 0,
@@ -483,8 +500,7 @@ export function App() {
       return result;
     });
     if (ok) {
-      setRuleDraft(null);
-
+      closeRuleEditor();
       setFocusRuleId(rule.id);
       if (launch) void beginConnection(rule.id, resolvedDefaultLogin(savedHost));
     }
@@ -595,8 +611,6 @@ export function App() {
     if (ok) {
       if (hostFromRule && ruleDraft) {
         const next = { ...ruleDraft, hostId: host.id };
-        if (ruleServiceSelection?.draft === ruleDraft)
-          setRuleServiceSelection({ ...ruleServiceSelection, draft: next });
         setRuleDraft(next);
       }
       if (!hostDraft.id && !hostFromRule) {
@@ -714,7 +728,7 @@ export function App() {
   const editingRuntime = ruleDraft?.id ? data.runtimes.find((runtime) =>
     runtime.ruleId === ruleDraft.id && !["failed", "stopped", "needs-attention"].includes(runtime.status),
   ) : undefined;
-  const pending = data.runtimes.find((r) => r.status === "verifying-host");
+  const pending = data.runtimes.find((r) => r.status === "verifying-host" && !r.runId.startsWith("agent:"));
   const needsInput = Boolean(authId || batchAuth || pending);
   useEffect(() => {
     if (bridge.desktop && needsInput) void bridge.showMainWindow();
@@ -757,28 +771,7 @@ export function App() {
               <CanvasFind data={data} locate={setCanvasMatch} />
               <UndoDeleteMenu history={data} disabled={busy || !bridge.desktop} onUndo={undoDelete} />
             </>}
-            fixedRightActions={
-              <>
-                <WorkspaceActions
-                  count={data.rules.length}
-                  busy={busy}
-                  available={bridge.desktop}
-                  onStartAll={() => startMany(data.rules.map((r) => r.id))}
-                  onStopAll={() => {
-                    for (const rule of data.rules) {
-                      passwordChecks.current.delete(rule.id);
-                      automaticAttempts.current.delete(rule.id);
-                    }
-                    void action(async () =>
-                      notifyBatch(
-                        await bridge.stopBatch(data.rules.map((r) => r.id)),
-                        "stop",
-                      ),
-                    );
-                  }}
-                />
-              </>
-            }
+            fixedRightActions={<AgentActivity workspace={data} onSettings={() => setSettings("agent")} />}
           >
             <OpenFilesButton/><OpenTerminalButton workspace />
             <Button
@@ -860,7 +853,8 @@ export function App() {
               ))}
             </div>
           )}
-          <Toaster closeLabel={t("cancel")} />
+          <AgentNotifications workspace={data} />
+          <Toaster closeLabel={t("modal.close", { ns: "common" })} />
           {hostDeletion && (
             <HostDeleteDialog
               host={hostDeletion.host}
@@ -870,10 +864,9 @@ export function App() {
               close={() => {
                 if (!busy) setHostDeletion(null);
               }}
-              error={hostDeletion.error ? formatNativeMessage(t(hostDeletion.error, {
-                ns: "files",
-                defaultValue: t(`error.${hostDeletion.error}`, { ns: "terminal", defaultValue: hostDeletion.error }),
-              })) : ""}
+              error={hostDeletion.error
+                ? formatUiError(hostDeletion.error, i18n.getFixedT(null, "files"), "terminal")
+                : ""}
               confirm={() => {
                 const { host, impact } = hostDeletion;
                 setHostDeletion({ ...hostDeletion, error: "" });
@@ -1088,7 +1081,7 @@ export function App() {
               <Modal
                 key="rule-editor"
                 title={t(ruleDraft.id ? "editForward" : "add")}
-                close={() => setRuleDraft(null)}
+                close={closeRuleEditor}
                 disablePointerDismissal
               >
                 <RuleEditor
@@ -1097,27 +1090,14 @@ export function App() {
                   portFocus={portFocus}
                   hosts={managedHosts}
                   services={data.services}
-                  selectedServiceIds={
-                    ruleServiceSelection?.draft === ruleDraft
-                      ? ruleServiceSelection.ids
-                      : undefined
-                  }
-                  onServicesChange={(ids) =>
-                    setRuleServiceSelection({ draft: ruleDraft, ids })
-                  }
+                  selectedServiceIds={ruleServiceIds}
+                  onServicesChange={setRuleServiceIds}
                   busy={busy}
                   savedRule={savedEditingRule}
                   activeRule={editingRuntime ? savedEditingRule : undefined}
                   reconnect={!!editingRuntime?.configurationChanged}
-                  onChange={(next) => {
-                    if (ruleServiceSelection?.draft === ruleDraft)
-                      setRuleServiceSelection({
-                        ...ruleServiceSelection,
-                        draft: next,
-                      });
-                    setRuleDraft(next);
-                  }}
-                  onCancel={() => setRuleDraft(null)}
+                  onChange={setRuleDraft}
+                  onCancel={closeRuleEditor}
                   onAddHost={() => openHostDiscovery(true)}
                   onSave={(launch, links) => void saveDraft(launch, links)}
                 />
@@ -1184,6 +1164,7 @@ export function App() {
                     change={(patch) => setHostDraft((draft) => draft && { ...draft, ...patch })}
                     manageCredentials={() => setManagingHostCredentials(true)}
                   />
+                  {hostDraft.id && <AgentAccess hosts={[hostDraft]} allHosts={data.hosts} hostOnly />}
                   {duplicateHost && (
                     <div className="path-preview">
                       <p className="muted">
@@ -1631,7 +1612,7 @@ function CardPorts({
     const index = peers.indexOf(port);
     const horizontal =
       port.side === Position.Top || port.side === Position.Bottom;
-    const offset = `${((index + 1) / (peers.length + 1)) * 100}%`;
+    const offset = `${(port.custom?.offset ?? (index + 1) / (peers.length + 1)) * 100}%`;
     const placement: CSSProperties = horizontal
       ? { left: offset }
       : { top: offset };
@@ -1720,7 +1701,7 @@ const CardContent = memo(function CardContent({
     );
   const renderPorts = (rules: Rule[]) => {
     const ids = new Set(rules.map(rule => rule.id));
-    const ports = d.ports.filter(port => ids.has(port.ruleId) &&
+    const ports = d.ports.filter(port => !port.custom && ids.has(port.ruleId) &&
       (port.side === Position.Left || port.side === Position.Right));
     if (!ports.length) return null;
     const leftCount = ports.filter(port => port.side === Position.Left).length;
@@ -1743,7 +1724,7 @@ const CardContent = memo(function CardContent({
     >
       <CardPorts listeningPorts={listeningPorts}
         ports={d.ports.filter(
-          (port) => port.side === Position.Top || port.side === Position.Bottom,
+          (port) => port.custom || port.side === Position.Top || port.side === Position.Bottom,
         )}
         labels={false}
       />
@@ -1921,7 +1902,7 @@ function CanvasForwardRow({ rule, data: d, listeningPorts }: {
         <CardPorts listeningPorts={listeningPorts}
           ports={d.ports.filter(
             (p) =>
-              p.ruleId === rule.id &&
+              !p.custom && p.ruleId === rule.id &&
               p.side !== Position.Top &&
               p.side !== Position.Bottom,
           )}
@@ -1993,6 +1974,28 @@ function useCardActions(actions: CardActions) {
     }),
     [],
   );
+}
+function usePortLayout(key: string) {
+  const [placements, setPlacements] = useState(() => {
+    try { return readPortPlacements(localStorage.getItem(key)); }
+    catch { return {}; }
+  });
+  const latest = useRef(placements);
+  const update = useCallback((id: string, value: PortPlacement | null, commit: boolean, requirePersistence = false) => {
+    const next = { ...latest.current };
+    if (value) next[id] = value;
+    else delete next[id];
+    if (commit) {
+      try { localStorage.setItem(key, JSON.stringify(next)); }
+      catch (error) {
+        if (requirePersistence) throw Error("layout_not_saved");
+        console.error("Unable to save port layout", error);
+      }
+    }
+    latest.current = next;
+    setPlacements(next);
+  }, [key]);
+  return useMemo(() => ({ placements, latest, update }), [placements, update]);
 }
 function TunnelCanvas({
   highlight,
@@ -2129,6 +2132,17 @@ function TunnelCanvas({
       return {};
     }
   });
+  const latestPositions = useRef(positions);
+  const saveLayout = useCallback((next: Record<string, CanvasPoint>, requirePersistence = false) => {
+    try {
+      localStorage.setItem("oria-tunnel-layout", JSON.stringify(next));
+    } catch (error) {
+      if (requirePersistence) throw Error("layout_not_saved");
+      console.error("Unable to save canvas layout", error);
+    }
+    latestPositions.current = next;
+    setPositions(next);
+  }, []);
   useLayoutEffect(() => {
     if (!hostPlacement || !nodesReady || !canvasRef.current) return;
     const cards = flow.getNodes();
@@ -2163,12 +2177,7 @@ function TunnelCanvas({
       next[card.id] = point;
       occupied.push({ ...point, ...size });
     }
-    setPositions(next);
-    try {
-      localStorage.setItem("oria-tunnel-layout", JSON.stringify(next));
-    } catch (error) {
-      console.error("Unable to save host layout", error);
-    }
+    saveLayout(next);
     const first = added[0];
     const point = next[first.id];
     void flow.setCenter(
@@ -2183,32 +2192,39 @@ function TunnelCanvas({
       },
     );
     onHostsPlaced();
-  }, [hostPlacement, nodesReady, flow, positions, onHostsPlaced, data.hosts]);
-  const [portPlacements, setPortPlacements] = useState(() => {
-    try {
-      return readPortPlacements(localStorage.getItem(PORT_LAYOUT_KEY));
-    } catch {
-      return {};
+  }, [hostPlacement, nodesReady, flow, positions, onHostsPlaced, data.hosts, saveLayout]);
+  const localPortsLayout = usePortLayout(PORT_LAYOUT_KEY);
+  const hostPortsLayout = usePortLayout("oria-tunnel-host-ports");
+  const { placements: portPlacements, update: onPortMove } = localPortsLayout;
+  const { placements: hostPortPlacements } = hostPortsLayout;
+  const applyAgentLayout = useCallback((action: AgentCanvasAction) => {
+    const isLocal = action.action === "getlocal" || action.action === "movelocal";
+    const id = isLocal ? "local" : `host:${action.host}`;
+    const card = flow.getNode(id);
+    if (!card || !(isLocal ? card.data.local : card.data.host)) throw Error("card_unavailable");
+    if (action.action === "getport" || action.action === "setport") {
+      const localEnd = action.end === "local";
+      const endpointCard = localEnd ? flow.getNode("local") : card;
+      const port = endpointCard?.data.ports.find(p => p.ruleId === action.rule);
+      if (!port || !card.data.rules?.some(r => r.id === action.rule)) throw Error("port_unavailable");
+      const layout = localEnd ? localPortsLayout : hostPortsLayout;
+      if (action.action === "setport") layout.update(action.rule, action.placement, true, true);
+      const placement = layout.latest.current[action.rule] ?? null;
+      const local = latestPositions.current.local ?? flow.getNode("local")?.position ?? { x: 0, y: 0 };
+      const auto = connectionPortSides(local, latestPositions.current[id] ?? card.position, undefined);
+      return { host: action.host, rule: action.rule, end: action.end, placement, side: placement?.side ?? (localEnd ? auto.local : auto.host) };
     }
-  });
-  const latestPortPlacements = useRef(portPlacements);
-  const onPortMove = useCallback<CardData["onPortMove"]>(
-    (id, value, commit) => {
-      const next = { ...latestPortPlacements.current };
-      if (value) next[id] = value;
-      else delete next[id];
-      latestPortPlacements.current = next;
-      setPortPlacements(next);
-      if (commit) {
-        try {
-          localStorage.setItem(PORT_LAYOUT_KEY, JSON.stringify(next));
-        } catch (error) {
-          console.error("Unable to save local port layout", error);
-        }
-      }
-    },
-    [],
-  );
+    if (action.action === "move" || action.action === "movelocal") {
+      if (card.dragging) throw Error("card_being_dragged");
+      // Freeze automatic placements just as a desktop drag does. Keep moves committed in the same frame.
+      const next = { ...canvasLayout(flow.getNodes(), {}), ...latestPositions.current };
+      next[id] = { x: action.x, y: action.y };
+      saveLayout(next, true);
+    }
+    const point = card.dragging ? card.position : (latestPositions.current[id] ?? card.position);
+    return { host: isLocal ? null : action.host, ...point, width: card.measured?.width, height: card.measured?.height };
+  }, [flow, saveLayout, localPortsLayout, hostPortsLayout]);
+  useAgentCanvas(nodesReady, applyAgentLayout);
   const previousRoutes = useRef<Rule[]>([]);
   const routes = useMemo(() => projectCanvasRoutes(data.rules, data.runtimes, previousRoutes.current), [data.rules, data.runtimes]);
   useLayoutEffect(() => { previousRoutes.current = routes; }, [routes]);
@@ -2241,7 +2257,7 @@ function TunnelCanvas({
         const service = localServices.get(rule.id);
         const color = (service ?? rule).color || "var(--oria-color-accent)";
         const hostPosition = layout[group.id];
-        const side = portPlacements[rule.id]?.side || localPortSide(local, hostPosition);
+        const sides = connectionPortSides(local, hostPosition, portPlacements[rule.id]);
         const serviceId = service?.id;
         localPorts.push({
           custom: portPlacements[rule.id],
@@ -2249,7 +2265,7 @@ function TunnelCanvas({
           name: rule.name,
           label: labels.local,
           color,
-          side,
+          side: sides.local,
           type: rule.kind === "R" ? "target" : "source",
         });
         return {
@@ -2258,7 +2274,8 @@ function TunnelCanvas({
           name: rule.name,
           label: labels.host,
           color,
-          side: serviceId ? serviceEndpointSide(local.x, hostPosition.x) : oppositeSide(side),
+          side: hostPortPlacements[rule.id]?.side ?? sides.host,
+          custom: hostPortPlacements[rule.id],
           type: rule.kind === "R" ? "source" : "target",
         };
       });
@@ -2303,6 +2320,7 @@ function TunnelCanvas({
     canAdd,
     positions,
     portPlacements,
+    hostPortPlacements,
     onPortMove,
   ]);
   const previousRuntimes = useRef<CardRuntime[]>([]);
@@ -2379,19 +2397,16 @@ function TunnelCanvas({
             change.type === "position" && change.position && !change.dragging,
         )
       ) {
-        const next = canvasLayout(
-          applyNodeChanges(changes, flow.getNodes()),
-          positions,
-        );
-        setPositions(next);
-        try {
-          localStorage.setItem("oria-tunnel-layout", JSON.stringify(next));
-        } catch (error) {
-          console.error("Unable to save canvas layout", error);
+        const next = { ...canvasLayout(flow.getNodes(), {}), ...latestPositions.current };
+        for (const change of changes) {
+          if (change.type === "position" && change.position && !change.dragging) {
+            next[change.id] = change.position;
+          }
         }
+        saveLayout(next);
       }
     },
-    [flow, positions],
+    [flow, saveLayout],
   );
   const onNodeClick = useCallback((event: React.MouseEvent, node: CardNode) => {
     if (

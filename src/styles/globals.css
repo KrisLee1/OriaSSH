@@ -258,15 +258,16 @@ body {
   font-optical-sizing: auto;
 }
 
+:root {
+  --scrollbar-thumb: color-mix(in srgb, var(--oria-color-muted-fg) 32%, transparent);
+  --scrollbar-thumb-hover: color-mix(in srgb, var(--oria-color-muted-fg) 52%, transparent);
+  --scrollbar-thumb-active: color-mix(in srgb, var(--oria-color-accent) 70%, transparent);
+}
+
 :root,
 :root * {
   scrollbar-width: thin;
-  scrollbar-color: color-mix(
-      in srgb,
-      var(--oria-color-muted-fg) 32%,
-      transparent
-    )
-    transparent;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 
 @supports selector(::-webkit-scrollbar) {
@@ -292,27 +293,19 @@ body {
 :root *::-webkit-scrollbar-thumb {
   border: 2px solid transparent;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--oria-color-muted-fg) 32%, transparent);
+  background: var(--scrollbar-thumb);
   background-clip: padding-box;
 }
 
 :root::-webkit-scrollbar-thumb:hover,
 :root *::-webkit-scrollbar-thumb:hover {
-  background-color: color-mix(
-    in srgb,
-    var(--oria-color-muted-fg) 52%,
-    transparent
-  );
+  background-color: var(--scrollbar-thumb-hover);
   background-clip: padding-box;
 }
 
 :root::-webkit-scrollbar-thumb:active,
 :root *::-webkit-scrollbar-thumb:active {
-  background-color: color-mix(
-    in srgb,
-    var(--oria-color-accent) 70%,
-    transparent
-  );
+  background-color: var(--scrollbar-thumb-active);
 }
 
 :root::-webkit-scrollbar-corner,

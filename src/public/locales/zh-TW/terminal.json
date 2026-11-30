@@ -1,4 +1,7 @@
 {
+  "agentRequestsInput": "{{name}} 正在等你輸入",
+  "agentDraft": "Agent 待執行指令",
+  "takeOverAgent": "停止{{name}}使用",
   "detachPane": "拖曳面板，或點擊移回分頁列",
   "savedCommands": "已儲存的命令",
   "saveCommand": "儲存命令",
@@ -52,11 +55,10 @@
   "reconnect": "重新連線",
   "loading": "正在載入終端機…",
   "empty": "從 SSH 主機開啟終端機，或在此查看命令輸出。",
-  "connectHint": "僅在主動操作時連線。每個終端機使用獨立的 SSH 連線。",
-  "closeHint": "中斷此互動工作階段？遠端程序可能繼續執行，此操作不會停止遠端服務。",
   "trust": "信任主機",
   "trustHint": "請與伺服器管理員核對此指紋。",
   "tools": "終端機工具",
+  "sudoPasswordHint": "請輸入密碼",
   "input": "終端機輸入",
   "copy": "複製",
   "paste": "貼上",
@@ -120,7 +122,10 @@
     "terminalRequired": "請選擇符合的執行方式。",
     "stillRunning": "請等待工作階段中斷。",
     "hostUsedByTerminal": "此主機正由使用中的終端機使用。",
-    "cleanup": "工作階段清理失敗。"
+    "cleanup": "工作階段清理失敗。",
+    "invalid_panes": "終端機版面配置無效。請關閉一個終端機後再試。",
+    "session_unavailable": "工作階段已變更，請新增工作階段。",
+    "unknown_session": "工作階段已不存在。"
   },
   "phase": {
     "connecting": "連線中",
@@ -146,5 +151,8 @@
   "resizeWidth": "調整面板寬度（左/右方向鍵）",
   "closeSearch": "關閉搜尋",
   "remoteUnknownShort": "遠端狀態未知",
-  "screenReaderOutputLimit": "終端機輸出過多，已暫停逐行朗讀。請導覽至輸出內容繼續閱讀。"
+  "screenReaderOutputLimit": "終端機輸出過多，已暫停逐行朗讀。請導覽至輸出內容繼續閱讀。",
+  "delegateTerminal": "交給 {{name}}",
+  "shareHistory": "與 {{name}} 共享命令記錄",
+  "stopSharingHistory": "停止與 {{name}} 共享記錄"
 }

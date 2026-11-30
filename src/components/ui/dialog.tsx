@@ -1,5 +1,6 @@
 import * as React from "react"
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog"
+import { useTranslation } from "react-i18next"
 
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
@@ -45,7 +46,7 @@ function DialogContent({
   className,
   children,
   showCloseButton = true,
-  closeLabel = "Close",
+  closeLabel,
   overlayClassName,
   ...props
 }: DialogPrimitive.Popup.Props & {
@@ -53,6 +54,7 @@ function DialogContent({
   closeLabel?: string
   overlayClassName?: string
 }) {
+  const { t } = useTranslation()
   return (
     <DialogPortal>
       <DialogOverlay className={overlayClassName} />
@@ -78,7 +80,7 @@ function DialogContent({
           >
             <XIcon
             />
-            <span className="sr-only">{closeLabel}</span>
+            <span className="sr-only">{closeLabel ?? t("modal.close")}</span>
           </DialogPrimitive.Close>
         )}
       </DialogPrimitive.Popup>
@@ -104,6 +106,7 @@ function DialogFooter({
 }: React.ComponentProps<"div"> & {
   showCloseButton?: boolean
 }) {
+  const { t } = useTranslation()
   return (
     <div
       data-slot="dialog-footer"
@@ -116,7 +119,7 @@ function DialogFooter({
       {children}
       {showCloseButton && (
         <DialogPrimitive.Close render={<Button variant="outline" />}>
-          Close
+          {t("modal.close")}
         </DialogPrimitive.Close>
       )}
     </div>

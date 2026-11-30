@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { VncWorkspaces } from "./VncWorkspaces";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { VncTabs } from "./VncTabs";
 import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import {
@@ -20,7 +20,7 @@ import {
   pointerPosition,
   wheelPulseFilter,
 } from "./input";
-import { UPDATE_END, UPDATE_PART, VncFramebuffer } from "./framebuffer";
+import { UPDATE_END, UPDATE_PART, VncFrameError, VncFramebuffer } from "./framebuffer";
 import { readVncPacket } from "./read-packet";
 import { readRenderMode, useVncDisplayPreferences } from "./display-preferences";
 import { VncHeader, type Phase } from "./VncHeader";
@@ -40,18 +40,28 @@ type Session = {
 };
 export function VncDesktop() {
   return (
-    <VncWorkspaces>
-      <Desktop />
-    </VncWorkspaces>
+    <VncTabs>
+      {(tab, active, tabBar) => (
+        <Desktop tabId={tab.id} endpoint={tab.endpoint} active={active} tabBar={tabBar} />
+      )}
+    </VncTabs>
   );
 }
-function Desktop() {
+function Desktop({ tabId, endpoint, active, tabBar }: {
+  tabId: string;
+  endpoint: string;
+  active: boolean;
+  tabBar: ReactNode;
+}) {
   const { t } = useTranslation("vnc");
   const { hideLocalCursor, renderMode } = useVncDisplayPreferences();
-  const [endpoint, setEndpoint] = useState("");
   const [sshUser, setSshUser] = useState<string | null>(null);
   const [phase, setPhase] = useState<Phase>("connecting");
-  const [error, setError] = useState("");
+  const [failure, setFailure] = useState<
+    string | VncFrameError | { key: "inputOverflow" }
+  >("");
+  const error =
+    typeof failure === "string" ? formatNativeMessage(failure) : t(failure.key);
   const [scale, setScale] = useState("fit");
   const [size, setSize] = useState<[number, number]>([1, 1]);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -100,25 +110,23 @@ function Desktop() {
     setPhase("disconnected");
   }
   useEffect(() => {
-    let active = true;
-    void invoke<string>("vnc_endpoint")
-      .then((v) => {
-        if (active) {
-          setEndpoint(v);
-          void connect();
-        }
-      })
-      .catch((e) => {
-        if (active) {
-          setPhase("disconnected");
-          setError(String(e));
-        }
-      });
+    // StrictMode can discard this mount before its first connection starts.
+    let live = true;
+    queueMicrotask(() => {
+      if (live) void connect();
+    });
     return () => {
-      active = false;
+      live = false;
       endSession();
     };
-  }, []);
+  }, [tabId]);
+  useEffect(() => {
+    if (!active) {
+      release();
+      setManualClipboard(null);
+      if (secret.current) secret.current.value = "";
+    }
+  }, [active]);
   function send(action: Action, move = false) {
     const current = session.current;
     if (!current) return;
@@ -129,7 +137,7 @@ function Desktop() {
     else current.queue.push({ action, move });
     if (current.queue.length > 512) {
       stop();
-      setError(t("inputOverflow"));
+      setFailure({ key: "inputOverflow" });
       return;
     }
     if (current.sending) return;
@@ -143,7 +151,7 @@ function Desktop() {
       } catch (e) {
         if (session.current === current) {
           stop();
-          setError(String(e));
+          setFailure(String(e));
         }
       } finally {
         current.sending = false;
@@ -221,12 +229,12 @@ function Desktop() {
   async function connect(skipSaved = false) {
     stop();
     const token = attempt.current;
-    setError("");
+    setFailure("");
     setPhase("connecting");
     try {
       const { id, sshUser } = await invoke<{ id: string; sshUser: string | null }>(
         "vnc_begin",
-        { skipSaved },
+        { tabId, skipSaved },
       );
       if (token !== attempt.current) {
         await invoke("vnc_end", { id });
@@ -259,7 +267,7 @@ function Desktop() {
         }
         if (type === 4 || type === 6) {
           const text = new TextDecoder().decode(new Uint8Array(data, 1));
-          if (type === 6) setError(text);
+          if (type === 6) setFailure(text);
           else {
             clipboard.current = text;
             pendingCopy.current?.(text);
@@ -268,7 +276,7 @@ function Desktop() {
         }
         if (type === 1) {
           const w = view.getUint16(5), h = view.getUint16(7);
-          framebuffer.current ??= new VncFramebuffer(screen, t("canvasError"), readRenderMode());
+          framebuffer.current ??= new VncFramebuffer(screen, readRenderMode());
           framebuffer.current.resize(w, h);
           setSize([w, h]);
           setPhase("connected");
@@ -277,8 +285,9 @@ function Desktop() {
             requestAnimationFrame(() => {
               if (
                 token === attempt.current &&
+                !screen.closest("[hidden]") &&
                 !document.activeElement?.closest(
-                  ".workspace-panel, [role=dialog]",
+                  ".workspace-panel, [role=dialog], [role=tablist]",
                 )
               )
                 screen.focus();
@@ -292,7 +301,7 @@ function Desktop() {
     } catch (e) {
       if (token === attempt.current) {
         stop();
-        setError(String(e));
+        setFailure(e instanceof VncFrameError ? e : String(e));
       }
     }
   }
@@ -439,9 +448,8 @@ function Desktop() {
         }
       }}
     >
-      <VncHeader
-        endpoint={endpoint}
-        sshUser={sshUser}
+      {active && <VncHeader
+        tabBar={tabBar}
         phase={phase}
         hideLocalCursor={hideLocalCursor}
         renderMode={renderMode}
@@ -454,7 +462,7 @@ function Desktop() {
             await invoke("vnc_forget_password", { id: current.id });
             if (session.current === current) setSavedPassword(false);
           } catch (e) {
-            if (session.current === current) setError(String(e));
+            if (session.current === current) setFailure(String(e));
           }
         }}
         onZoom={(action) => {
@@ -481,7 +489,7 @@ function Desktop() {
             send({ type: "key", keysym: k, down: false });
           canvas.current?.focus();
         }}
-      />
+      />}
       {connected && <span role="status" className="sr-only">{t(phase)}</span>}
       {!connected && phase !== "credentials" && (
         <PageEmptyState
@@ -489,7 +497,7 @@ function Desktop() {
           icon={phase === "disconnected" ? <MonitorOffIcon /> : <LoaderCircleIcon className="motion-safe:animate-spin" />}
           title={<span role="status">{t(phase)}</span>}
           description={error ? (
-            <div role="alert" className="text-destructive">{formatNativeMessage(error)}</div>
+            <div role="alert" className="text-destructive">{error}</div>
           ) : phase === "connecting" && endpoint && <div dir="auto">{endpoint}</div>}
           action={phase === "disconnected" && endpoint && (
             <Button variant="primary-soft" size="sm" onClick={() => void connect()}>
@@ -501,7 +509,7 @@ function Desktop() {
       )}
       {error && connected && (
         <div role="alert" className="vnc-error">
-          {formatNativeMessage(error)}
+          {error}
         </div>
       )}
       {connected && manualClipboard && (
@@ -544,7 +552,7 @@ function Desktop() {
         <div className="vnc-password-layer">
           <form
             className="vnc-password themed-surface rounded-xl border border-border"
-            aria-labelledby="vnc-password-heading"
+            aria-labelledby={`vnc-password-heading-${tabId}`}
             onSubmit={(e) => {
               e.preventDefault();
               const input = secret.current!;
@@ -562,14 +570,14 @@ function Desktop() {
                 <LockKeyholeIcon aria-hidden="true" className="size-4" />
               </span>
               <h1
-                id="vnc-password-heading"
+                id={`vnc-password-heading-${tabId}`}
                 className="text-base leading-5 font-semibold"
               >
                 {t("credentials")}
               </h1>
             </header>
             <dl
-              id="vnc-password-target"
+              id={`vnc-password-target-${tabId}`}
               className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1 rounded-lg bg-muted/50 px-3 py-1.5 text-xs leading-4 [overflow-wrap:anywhere]"
             >
               <dt className="text-muted-foreground">{t("targetAddress")}</dt>
@@ -586,24 +594,24 @@ function Desktop() {
               )}
             </dl>
             <div className="grid min-w-0 gap-1.5">
-              <Label htmlFor="vnc-password" className="text-sm leading-4">
+              <Label htmlFor={`vnc-password-${tabId}`} className="text-sm leading-4">
                 {t("authPassword", { ns: "tunnel" })}
               </Label>
               <PasswordInput
-                id="vnc-password"
-                autoFocus
+                id={`vnc-password-${tabId}`}
+                autoFocus={active}
                 aria-describedby={
-                  error ? "vnc-password-target vnc-password-notice" : "vnc-password-target"
+                  error ? `vnc-password-target-${tabId} vnc-password-notice-${tabId}` : `vnc-password-target-${tabId}`
                 }
                 ref={secret}
               />
               {error && (
                 <p
-                  id="vnc-password-notice"
+                  id={`vnc-password-notice-${tabId}`}
                   role="alert"
                   className="text-xs leading-4 text-destructive [overflow-wrap:anywhere]"
                 >
-                  {formatNativeMessage(error)}
+                  {error}
                 </p>
               )}
             </div>
@@ -611,12 +619,12 @@ function Desktop() {
               {vaultAvailable && (
                 <div className="mr-auto flex min-w-0 items-center gap-2">
                   <Checkbox
-                    id="vnc-remember-password"
+                    id={`vnc-remember-password-${tabId}`}
                     checked={remember}
                     onCheckedChange={setRemember}
                   />
                   <Label
-                    htmlFor="vnc-remember-password"
+                    htmlFor={`vnc-remember-password-${tabId}`}
                     className="cursor-pointer text-xs leading-4 font-normal"
                   >
                     {t("rememberPassword", { ns: "tunnel" })}

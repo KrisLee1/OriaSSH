@@ -84,7 +84,9 @@ fn external_links_resolve_a_unique_ssh_host_and_credentials_follow_the_forward_t
         ..Default::default()
     };
     assert_eq!(endpoint.workspace_host(&snapshot), Some(host.id.clone()));
-    let direct = endpoint.credential_binding(&snapshot);
+    let direct = endpoint
+        .credential_binding(&snapshot, &SshContext::External)
+        .unwrap();
     snapshot.hosts.push(Host {
         id: "ssh-b".into(),
         ..host.clone()
@@ -108,10 +110,17 @@ fn external_links_resolve_a_unique_ssh_host_and_credentials_follow_the_forward_t
     });
     snapshot.rules.push(rule);
     assert_eq!(endpoint.workspace_host(&snapshot), Some(host.id));
-    let forward = endpoint.credential_binding(&snapshot);
+    let forward = endpoint
+        .credential_binding(&snapshot, &SshContext::External)
+        .unwrap();
     assert_ne!(direct, forward);
     snapshot.rules[0].target_host = "desktop-b".into();
-    assert_ne!(forward, endpoint.credential_binding(&snapshot));
+    assert_ne!(
+        forward,
+        endpoint
+            .credential_binding(&snapshot, &SshContext::External)
+            .unwrap()
+    );
 }
 
 #[test]
@@ -343,7 +352,11 @@ fn validates_protocol_links_before_dispatch() {
         "vnc://host:5900/?",
         "vnc://host\\other",
     ] {
-        assert!(Endpoint::parse(s).is_err());
+        let error = Endpoint::parse(s).unwrap_err();
+        assert_eq!(
+            crate::native_message::key(&error).as_deref(),
+            Some("vncInvalidAddress")
+        );
     }
     assert_eq!(
         Endpoint::parse("VNC://[::1]:5901/").unwrap().address(),

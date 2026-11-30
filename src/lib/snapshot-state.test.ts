@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { Snapshot, Runtime } from "@/types";
+import type { Snapshot, Runtime, RuntimeMetrics } from "@/types";
 import { emptyHost, emptyRule } from "@/features/tunnels/rule-model";
 import { newService } from "@/features/commands/command-model";
-import { mergeSnapshot } from "./snapshot-state";
+import { mergeMetrics, mergeSnapshot } from "./snapshot-state";
 
 const fixture = (): Snapshot => ({
   hosts: ["a", "b"].map((id) => ({ ...emptyHost(), id })),
@@ -26,6 +26,36 @@ const fixture = (): Snapshot => ({
   autostartSupported: false,
 });
 describe("native snapshot structural sharing", () => {
+  it("keeps the latest metrics through a full snapshot and rejects stale generations", () => {
+    const initial = fixture();
+    initial.runtimes[0].runId = "run-1";
+    initial.runtimes[0].metricsRevision = 1;
+    const item: RuntimeMetrics = {
+      ruleId: "a", runId: "run-1", metricsRevision: 3,
+      sent: 30, received: 10, uptimeSecs: 3, history: [],
+    };
+    const patched = mergeMetrics(initial, [item]);
+    expect(patched.runtimes[0].sent).toBe(30);
+    expect(patched.hosts).toBe(initial.hosts);
+    expect(patched.runtimes[1]).toBe(initial.runtimes[1]);
+    expect(mergeMetrics(patched, [{ ...item, metricsRevision: 2 }])).toBe(patched);
+
+    const next = structuredClone(initial);
+    next.revision++;
+    next.runtimes[0].connections = 1;
+    next.runtimes[0].metricsRevision = 2;
+    const merged = mergeSnapshot(patched, next);
+    expect(merged.runtimes[0]).toMatchObject({ connections: 1, sent: 30 });
+
+    next.runtimes[0].runId = "run-2";
+    const restarted = mergeSnapshot(merged, next);
+    expect(restarted.runtimes[0].sent).toBe(0);
+    expect(mergeMetrics(restarted, [item])).toBe(restarted);
+    next.runtimes[0].runId = "run-1";
+    next.runtimes[0].status = "stopped";
+    expect(mergeMetrics(next, [item])).toBe(next);
+  });
+
   it("retains saved configuration and unrelated runtimes over repeated live metric updates", () => {
     const initial = fixture();
     let current = initial;

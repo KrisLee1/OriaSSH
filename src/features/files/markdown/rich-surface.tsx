@@ -20,6 +20,7 @@ export function RichSurface({
   inline?: boolean;
 }) {
   const { t } = useTranslation();
+  const fullscreenLabel = t("markdown.fullscreen", { title });
   const [open, setOpen] = useState(false),
     [scale, setScale] = useState(1);
   const viewport = useRef<HTMLDivElement>(null);
@@ -39,8 +40,8 @@ export function RichSurface({
             variant="ghost"
             size="icon-xs"
             className="markdown-expand"
-            aria-label={t("markdown.fullscreenDiagram")}
-            title={title}
+            aria-label={fullscreenLabel}
+            title={fullscreenLabel}
             onClick={() => {
               setScale(1);
               setOpen(true);
@@ -64,20 +65,27 @@ export function RichSurface({
             <Button
               variant="ghost"
               size="icon-sm"
-              aria-label="−"
+              aria-label={t("zoomOut", { ns: "tunnel" })}
               disabled={scale <= 0.25}
               onClick={() => setScale(Math.max(0.25, scale - 0.25))}
             >
               <Minus />
             </Button>
-            <Button variant="ghost" size="sm" onClick={() => setScale(1)}>
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label={t("markdown.resetZoom", {
+                percent: Math.round(scale * 100),
+              })}
+              onClick={() => setScale(1)}
+            >
               <RotateCcw />
               {Math.round(scale * 100)}%
             </Button>
             <Button
               variant="ghost"
               size="icon-sm"
-              aria-label="+"
+              aria-label={t("zoomIn", { ns: "tunnel" })}
               disabled={scale >= 4}
               onClick={() => setScale(Math.min(4, scale + 0.25))}
             >

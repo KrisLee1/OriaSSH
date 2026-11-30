@@ -60,6 +60,8 @@
   "goUpdate": "Mettre à jour",
   "activeForwards_one": "Sessions et commandes actives : {{count}}",
   "activeForwards_other": "Sessions et commandes actives : {{count}}",
+  "activeForwards_many": "Sessions et commandes actives : {{count}}",
   "activeTests_one": "Test d’hôte actif : {{count}}",
-  "activeTests_other": "Tests d’hôte actifs : {{count}}"
+  "activeTests_other": "Tests d’hôte actifs : {{count}}",
+  "activeTests_many": "Tests d’hôte actifs : {{count}}"
 }

@@ -132,7 +132,7 @@ try {
   const { command, evaluate } = connection;
   async function credentials() {
     await until(
-      () => evaluate("!!document.querySelector('#vnc-password')"),
+      () => evaluate("!!document.querySelector('input[type=password]')"),
       "VncAuth challenge",
     );
   }
@@ -141,10 +141,10 @@ try {
       await evaluate(
         "document.querySelector('.vnc-password [role=checkbox]').click()",
       );
-    await evaluate("document.querySelector('#vnc-password').focus()");
+    await evaluate("document.querySelector('input[type=password]').focus()");
     await command("Input.insertText", { text: value });
     await evaluate(
-      "document.querySelector('#vnc-password').form.requestSubmit()",
+      "document.querySelector('input[type=password]').form.requestSubmit()",
     );
   }
   await credentials();
@@ -162,7 +162,7 @@ try {
       `(() => {
         const form = document.querySelector(".vnc-password");
         const bounds = form.getBoundingClientRect();
-        const input = form.querySelector("#vnc-password");
+        const input = form.querySelector("input[type=password]");
         const heading = form.querySelector("h1");
         return Math.abs(bounds.x + bounds.width / 2 - innerWidth / 2) < 1
           && Math.abs(bounds.y + bounds.height / 2 - innerHeight / 2) < 1
@@ -198,7 +198,7 @@ try {
   );
   assert.equal(await evaluate("document.querySelector('.vnc-status [data-slot=empty-title]').textContent"), "已断开");
   const targetAddress = "127.0.0.1:" + vncPort;
-  assert.equal(await evaluate("document.querySelector('.vnc-target').textContent"), targetAddress);
+  assert.equal(await evaluate("document.querySelector('.vnc-tab-list [aria-selected=true]').title"), targetAddress);
   assert.ok(!(await evaluate("document.querySelector('.vnc-status').textContent")).includes(targetAddress));
   fs.writeFileSync(
     path.join(profile, "disconnected.png"),

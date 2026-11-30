@@ -7,22 +7,15 @@ import {
 } from "./host-auth";
 import type { Runtime } from "@/types";
 import i18n from "@/i18n";
+import { supportedLanguages } from "@/i18n-resources";
 
 describe("authentication flow", () => {
   const host = { ...emptyHost(), identityFiles: ["/fixture/key"] };
   const runtime = (status: string, errorKind?: string, runId = "new") =>
     ({ status, errorKind, runId }) as Runtime;
-  it("provides fallback credential guidance in all eight supported languages", () => {
-    for (const language of [
-      "zh-CN",
-      "zh-TW",
-      "en",
-      "ja",
-      "ko",
-      "de",
-      "fr",
-      "ru",
-    ])
+  it("provides fallback credential guidance in all eight supported languages", async () => {
+    await i18n.loadLanguages(supportedLanguages);
+    for (const language of supportedLanguages)
       for (const key of ["authFallbackHelp", "privateKeyPassphrase"])
         expect(i18n.getResource(language, "tunnel", key)).toBeTypeOf("string");
   });

@@ -1,4 +1,4 @@
-import type { Resource } from "i18next";
+import type { ResourceKey } from "i18next";
 
 export const supportedLanguages = [
   "zh-CN",
@@ -12,18 +12,27 @@ export const supportedLanguages = [
 ] as const;
 export type SupportedLanguage = (typeof supportedLanguages)[number];
 
-// Bundle local resources eagerly: switching language never needs a network request.
-const bundles = import.meta.glob("./public/locales/*/*.json", {
-  eager: true,
+export const localeNamespaces = [
+  "common",
+  "tunnel",
+  "icons",
+  "updater",
+  "commands",
+  "terminal",
+  "native",
+  "files",
+  "vnc",
+];
+
+// Vite emits bundled language chunks served by the app's asset origin.
+const bundles = import.meta.glob<ResourceKey>("./public/locales/*/*.json", {
   import: "default",
 });
-export const resources: Resource = {};
-for (const [path, bundle] of Object.entries(bundles)) {
-  const [, language, namespace] = path.match(
-    /\/locales\/([^/]+)\/([^/]+)\.json$/,
-  )!;
-  if (!supportedLanguages.includes(language as SupportedLanguage)) continue;
-  (resources[language] ??= {})[namespace] = bundle as Resource[string][string];
+
+export async function loadLocaleResource(language: string, namespace: string) {
+  const load = bundles[`./public/locales/${language}/${namespace}.json`];
+  if (!load) throw new Error(`Missing language resource: ${language}/${namespace}`);
+  return load();
 }
 
 export function resolveLanguage(

@@ -12,14 +12,21 @@ pub enum RuleIcon {
     Builtin(String),
     Emoji(String),
 }
+pub(crate) fn connection_icon_catalog() -> &'static serde_json::Value {
+    static CATALOG: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+    CATALOG.get_or_init(|| {
+        serde_json::from_str(include_str!(
+            "../../src/features/tunnels/connection-icon-catalog.json"
+        ))
+        .expect("embedded icon catalog")
+    })
+}
+
 impl RuleIcon {
     pub fn validate(&self) -> Result<(), String> {
         let valid = match self {
             Self::Builtin(value) => {
-                static CATALOG: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
-                let catalog = CATALOG.get_or_init(|| serde_json::from_str(include_str!(
-                    "../../src/features/tunnels/connection-icon-catalog.json"
-                )).expect("embedded icon catalog"));
+                let catalog = connection_icon_catalog();
                 catalog["icons"].as_array().is_some_and(|icons|
                     icons.iter().any(|icon| icon["id"].as_str() == Some(value.as_str())))
             }
@@ -394,7 +401,7 @@ impl Rule {
         Ok(())
     }
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ForwardRoute {
     pub kind: ForwardKind,
@@ -419,6 +426,8 @@ impl From<&Rule> for ForwardRoute {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Runtime {
+    #[serde(skip)]
+    pub auth_host_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub service_ids: Vec<String>,
     pub rule_id: String,
@@ -447,6 +456,8 @@ pub struct Runtime {
     #[serde(default)]
     pub uptime_secs: u64,
     #[serde(default)]
+    pub metrics_revision: u64,
+    #[serde(default)]
     pub sent_per_second: Option<u64>,
     #[serde(default)]
     pub received_per_second: Option<u64>,
@@ -456,6 +467,68 @@ pub struct Runtime {
     pub history: Vec<MetricPoint>,
     #[serde(default)]
     pub auth_method_used: Option<AuthMethod>,
+}
+impl Runtime {
+    pub(crate) fn same_state(&self, other: &Self) -> bool {
+        self.rule_id == other.rule_id
+            && self.run_id == other.run_id
+            && self.status == other.status
+            && self.message == other.message
+            && self.fingerprint == other.fingerprint
+            && self.connections == other.connections
+            && self.auth_host_id == other.auth_host_id
+            && self.service_ids == other.service_ids
+            && self.host_snapshot == other.host_snapshot
+            && self.active_route == other.active_route
+            && self.bound_address == other.bound_address
+            && self.bound_port == other.bound_port
+            && self.configuration_changed == other.configuration_changed
+            && self.verification_endpoint == other.verification_endpoint
+            && self.jump_snapshots == other.jump_snapshots
+            && self.error_kind == other.error_kind
+            && self.desired_running == other.desired_running
+            && self.retry_count == other.retry_count
+            && self.retry_at == other.retry_at
+            && self.target_health == other.target_health
+            && self.auth_method_used == other.auth_method_used
+    }
+
+    pub(crate) fn same_metrics(&self, other: &Self) -> bool {
+        self.sent == other.sent
+            && self.received == other.received
+            && self.uptime_secs == other.uptime_secs
+            && self.sent_per_second == other.sent_per_second
+            && self.received_per_second == other.received_per_second
+            && self.history == other.history
+    }
+
+    pub(crate) fn metrics(&self) -> RuntimeMetrics {
+        RuntimeMetrics {
+            rule_id: self.rule_id.clone(),
+            run_id: self.run_id.clone(),
+            metrics_revision: self.metrics_revision,
+            sent: self.sent,
+            received: self.received,
+            uptime_secs: self.uptime_secs,
+            sent_per_second: self.sent_per_second,
+            received_per_second: self.received_per_second,
+            history: self.history.clone(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RuntimeMetrics {
+    rule_id: String,
+    run_id: String,
+    metrics_revision: u64,
+    sent: u64,
+    received: u64,
+    uptime_secs: u64,
+    sent_per_second: Option<u64>,
+    received_per_second: Option<u64>,
+    history: Vec<MetricPoint>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -512,7 +585,7 @@ impl FailureKind {
         matches!(self, Self::Network | Self::Dns | Self::Timeout)
     }
 }
-#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct TargetHealth {
     pub state: Option<String>,
@@ -520,7 +593,7 @@ pub struct TargetHealth {
     pub side: Option<String>,
     pub method: Option<String>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct MetricPoint {
     pub timestamp: u64,
@@ -612,6 +685,8 @@ pub fn rule_uses_host(rule: &Rule, hosts: &[Host], id: &str) -> bool {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Config {
+    #[serde(default, skip_serializing_if = "crate::app::agent::Policy::empty")]
+    pub agent_access: crate::app::agent::Policy,
     #[serde(default)]
     pub services: Vec<crate::commands::Service>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -642,6 +717,7 @@ pub struct HostMetadata {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            agent_access: Default::default(),
             services: Vec::new(),
             login_credentials: Default::default(),
             hosts: Vec::new(),
@@ -661,6 +737,8 @@ impl Default for Config {
 pub struct Snapshot {
     pub services: Vec<crate::commands::Service>,
     pub login_credentials: Vec<LoginIdentity>,
+    #[serde(default)]
+    pub credential_delete_blocks: std::collections::BTreeMap<String, CredentialDeleteBlock>,
     pub password_storage_supported: bool,
     pub hosts: Vec<Host>,
     pub added_host_ids: Vec<String>,
@@ -678,6 +756,13 @@ pub struct Snapshot {
     pub autostart: bool,
     pub autostart_supported: bool,
     pub autostart_error: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CredentialDeleteBlock {
+    Linked,
+    Undo,
 }
 #[cfg(test)]
 mod tests {

@@ -11,6 +11,7 @@ describe("migrated Markdown document rendering",()=>{
   it("renders GFM, extensions, callouts, shortcuts and display mathematics",()=>{
     const html=renderToStaticMarkup(<MarkdownDocument content={'# 文档\n\n> [!TIP]\n> 提示\n\nH~2~O E=mc^2^ ==高亮== `Ctrl+K`\n\n- [x] 完成\n\n|文件|数量|\n|---|---:|\n|A|12|\n\n$$E=mc^2$$\n'}/>);
     for(const token of ['<h1>','<sub>2</sub>','<sup>2</sup>','<mark>高亮</mark>','data-slot="kbd"','type="checkbox"','<table>','data-numeric="true"','markdown-callout-tip','katex-display'])expect(html).toContain(token);
+    expect(html).toContain('aria-label="全屏查看表格"');
   });
   it("uses the shared CodeBlock for fenced source and never renders raw file HTML",()=>{
     const html=renderToStaticMarkup(<MarkdownDocument content={'```typescript\nconst safe = "<script>";\n```\n\n<script>alert(1)</script>\n\n[unsafe](javascript:alert(1))'}/>);

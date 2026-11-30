@@ -106,6 +106,19 @@ cargo test --manifest-path src-tauri/Cargo.toml --lib -- --skip credentials::tes
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
+Agent CLI 帮助和权限模型可离线回归。macOS 桌面回归先构建前端，再逐条运行同一 QA 应用。脚本创建临时工作区、CLI 身份和独立 SSH 配置；运行和传输场景仅连接脚本启动的回环服务。
+
+```sh
+cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --bin oriassh --test cli_help
+cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --lib app::agent::
+pnpm build
+node scripts/qa/agent-cli.mjs --layered-permissions
+node scripts/qa/agent-cli.mjs --permissions
+node scripts/qa/agent-cli.mjs --canvas
+node scripts/qa/agent-cli.mjs --runtime
+node scripts/qa/agent-cli.mjs --transfers
+```
+
 SSH 配置语义对照测试还需要系统 OpenSSH 客户端，使用独立配置文件执行 `ssh -G -F`，不登录真实主机。
 
 服务命令的 POSIX 引用、模板语法及回环服务测试在 Windows 使用 Git for Windows 自带的 `sh.exe`，通过 `git --exec-path` 定位；非标准安装可设置 `ORIASSH_TEST_SH` 为完整 Shell 路径。它们验证的是远端 POSIX 命令，不能改用 `cmd.exe` 解释。生产应用不会调用该测试 Shell，也不会在本机执行配置或服务命令。
@@ -126,6 +139,8 @@ Windows 的 `build.rs` 统一由链接器嵌入 Common Controls v6 清单，覆�
 | macOS DMG 与 ZIP    | `pnpm package:mac`             | `src-tauri/target/release/bundle/dmg/`                 |
 | macOS 签名、公证 App / DMG / ZIP | `pnpm package:mac:signed` | 同上，另有 `bundle/macos/OriaSSH.app` |
 | macOS Intel 签名、公证 App / DMG / ZIP | `pnpm package:mac:signed --target x86_64-apple-darwin` | `src-tauri/target/x86_64-apple-darwin/release/bundle/` |
+
+本机 macOS 打包同时生成安装桌面与 CLI 的 PKG。签名打包在配置 `ORIASSH_INSTALLER_IDENTITY` 且钥匙串含对应 Developer ID Installer 身份时生成并公证 PKG。CI 使用同名仓库变量；导入发布钥匙串的 P12 需包含安装器身份证书及私钥。
 
 使用 Tauri 构建命令嵌入前端，普通 `cargo build --release` 不能代替独立桌面应用构建。macOS 的 `pnpm tauri build --debug` 可生成支持上述调试数据目录的 app。
 
@@ -317,7 +332,7 @@ macOS 通过 NSFileManager 枚举可见挂载卷及使用废纸篓，读取 UF_H
 
 服务与动作分别新增可选 `color`/`icon` 和 `invocation`；后者作为结构化编辑数据，可选 environment 保存名称/值对，脚本模式可选 script 保存独立源正文（固定 sh 标识/空参数）；Rust 对最多 64 项、POSIX 名称、唯一性及值边界做校验。脚本模式编译为 export 加原正文，变量可用于整段多行脚本；普通结构化命令生成字面环境赋值，为 systemd-run 生成 --setenv 参数；变量不从本机读取，空字符串值保留。Rust 要求其确定性引用结果与 `command` 一致，执行器继续读取既有 `command`。旧配置无这些字段时按原路径工作；v2 服务分享保留这些字段，导入仍撤销执行许可。`save_rule` 可接收服务绑定修订清单，在同一配置克隆/原子写入中保存规则和关联，失败不部分写入。
 
-默认应用配方由 `src/features/commands/direct-service-templates.ts` 生成，统一在 `service-template-catalog.ts` 登记：原生 CLI、独立动作 ID、按真实支持保留操作，不补造通用 kill、后台脚本或状态映射。常驻前台启动为 terminal 模式，timeoutSecs=0；Rust 仅对 Terminal 允许 0，terminal::execute 将 0 视为不设置会话期限，普通命令仍限 1–3600 秒。默认导入直接构建本地草稿、不调用托管模板 IPC；旧的有限期限与服务互斥保持。可选的「· systemd」配方继续由 Rust `service_templates.rs` 生成基础命令，应用启动时加用户临时单元包装，美元符号按 systemd 规则额外转义；Docker 容器默认使用原生 CLI。新配方应附官方命令文档 URL，测试引用、执行方式、环境变量字面传递及实际支持的生命周期，不连接用户主机。
+桌面和 CLI 的配方统一在 `src/features/commands/service-templates.json` 登记，由桌面的 `direct-service-templates.ts` 和 Rust 的 `service_templates/catalog.rs` 生成草稿：原生 CLI、独立动作 ID、按真实支持保留操作，不补造通用 kill、后台脚本或状态映射。常驻前台启动为 terminal 模式，timeoutSecs=0；CLI 的前台启动使用 command 模式，超时同样为 0。组合启动及状态探针使用有限期限。默认导入直接构建本地草稿、不调用托管模板 IPC；旧的有限期限与服务互斥保持。可选的「· systemd」配方继续由 Rust `service_templates.rs` 生成基础命令，应用启动时加用户临时单元包装，美元符号按 systemd 规则额外转义；Docker 容器默认使用原生 CLI。新配方应附官方命令文档 URL，测试引用、执行方式、环境变量字面传递及实际支持的生命周期，不连接用户主机。
 
 E4 的配置包入口仍为 `config_import.rs` / `config_export.rs`。不选择服务继续生成 v1；显式选择才生成 v2。PortableService 使用严格字段白名单，动作和探针复用有界校验；错误不回显不可信 JSON 值。v2 导入统一重映射依赖和动作引用、只保留选中规则的关联，并撤销执行/重复探针/后检查许可。预览令牌绑定当前持久配置，确认时在更新/退出门禁下原子提交，不启动任何传输。
 

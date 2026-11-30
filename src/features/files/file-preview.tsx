@@ -1,3 +1,4 @@
+import { formatUiError } from "@/lib/ui-message";
 import { PageEmptyState } from "@/components/page-empty-state";
 import {
   lazy,
@@ -311,7 +312,7 @@ function PreviewContent({
   const content = initialLoading ? (
     <PageEmptyState compact className={stateClass} role="status" icon={<LoaderCircle className="files-preview-spinner" />} title={t("loading")} />
   ) : error ? (
-    <PageEmptyState compact className={`${stateClass} files-preview-error`} role="alert" icon={<TriangleAlert />} title={t(error, { defaultValue: error })} />
+    <PageEmptyState compact className={`${stateClass} files-preview-error`} role="alert" icon={<TriangleAlert />} title={formatUiError(error, t)} />
   ) : showCode && editor.document ? (
     <FileTextEditor
       value={editor.draft}

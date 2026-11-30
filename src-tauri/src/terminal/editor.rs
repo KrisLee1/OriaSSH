@@ -19,7 +19,11 @@ pub(super) struct Startup {
     pub powershell: bool,
 }
 
-pub(super) async fn startup(connection: &Connection, id: &str) -> Option<Startup> {
+pub(super) async fn startup(
+    connection: &Connection,
+    id: &str,
+    desktop_editor: bool,
+) -> Option<Startup> {
     let reply = probe(connection, PROBE).await?;
     let shell = detected_shell(&reply)?;
     if shell == "cmd" {
@@ -30,7 +34,7 @@ pub(super) async fn startup(connection: &Connection, id: &str) -> Option<Startup
             return None;
         }
     }
-    editor_startup(shell, id)
+    editor_startup(shell, id, desktop_editor)
 }
 
 const CMD_POWERSHELL_PROBE: &str = r#"if exist "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" echo oria-powershell"#;
@@ -76,12 +80,12 @@ fn detected_shell(reply: &str) -> Option<&str> {
     }
 }
 
-fn editor_startup(shell: &str, id: &str) -> Option<Startup> {
+fn editor_startup(shell: &str, id: &str, desktop_editor: bool) -> Option<Startup> {
     match shell {
-        "cmd" => windows_startup(WindowsShell::Cmd, id),
-        "powershell" => windows_startup(WindowsShell::PowerShell, id),
+        "cmd" => windows_startup(WindowsShell::Cmd, id, desktop_editor),
+        "powershell" => windows_startup(WindowsShell::PowerShell, id, desktop_editor),
         _ => Some(Startup {
-            command: shell_startup(shell, id)?,
+            command: posix_startup(shell, id, desktop_editor)?,
             powershell: false,
         }),
     }
@@ -92,7 +96,7 @@ enum WindowsShell {
     PowerShell,
 }
 
-fn windows_startup(shell: WindowsShell, id: &str) -> Option<Startup> {
+fn windows_startup(shell: WindowsShell, id: &str, desktop_editor: bool) -> Option<Startup> {
     // Windows OpenSSH runs a PTY exec through its configured shell. Carry the
     // shared hook in one argument below cmd's 8191-character limit without
     // uploading a script or writing initialization commands to the interactive PTY.
@@ -103,6 +107,9 @@ fn windows_startup(shell: WindowsShell, id: &str) -> Option<Startup> {
         id.replace('\'', "''")
     )
     .ok()?;
+    if !desktop_editor {
+        writeln!(gzip, "$global:__oriaAgentReader = $true").ok()?;
+    }
     gzip.write_all(include_bytes!("editor.ps1")).ok()?;
     let archive = BASE64.encode(&gzip.finish().ok()?);
     // Separate the compact hook data from the fixed bootstrap. Neither cmd's
@@ -135,12 +142,20 @@ fn windows_startup(shell: WindowsShell, id: &str) -> Option<Startup> {
     };
     Some(Startup {
         command,
-        powershell: true,
+        powershell: desktop_editor,
     })
 }
 
 pub(super) fn shell_startup(shell: &str, id: &str) -> Option<String> {
-    let hooks = format!("__oria_token={}\n{}", quote(id), include_str!("editor.sh"));
+    posix_startup(shell, id, true)
+}
+fn posix_startup(shell: &str, id: &str, desktop_editor: bool) -> Option<String> {
+    let mode = if desktop_editor { "desktop" } else { "agent" };
+    let hooks = format!(
+        "__oria_reader={mode}\n__oria_token={}\n{}",
+        quote(id),
+        include_str!("editor.sh")
+    );
     match shell.rsplit('/').next()? {
         "bash" => {
             // Reproduce login startup order in the interactive rcfile, then install the hook.
@@ -198,7 +213,7 @@ mod tests {
             "oria-shell~-zsh~%OS%~$env:OS",
         ] {
             assert!(
-                !editor_startup(detected_shell(reply).unwrap(), "terminal:test")
+                !editor_startup(detected_shell(reply).unwrap(), "terminal:test", true)
                     .unwrap()
                     .powershell
             );
@@ -222,7 +237,7 @@ mod tests {
             ("\"oria-shell~$0~Windows_NT~\\$env:OS\"\r\n", true),
             ("profile banner\r\noria-shell~~%OS%~\\Windows_NT\r\n", false),
         ] {
-            let startup = editor_startup(detected_shell(reply).unwrap(), id).unwrap();
+            let startup = editor_startup(detected_shell(reply).unwrap(), id, true).unwrap();
             assert!(startup.powershell);
             assert!(startup.command.len() < 8000);
             assert_eq!(

@@ -114,6 +114,7 @@ export interface Runtime {
   retryCount: number;
   retryAt?: number;
   uptimeSecs: number;
+  metricsRevision?: number;
   sentPerSecond?: number;
   receivedPerSecond?: number;
   targetHealth: {
@@ -128,6 +129,11 @@ export interface Runtime {
     receivedPerSecond: number;
   }[];
 }
+export type RuntimeMetrics = Pick<
+  Runtime,
+  "ruleId" | "runId" | "sent" | "received" | "uptimeSecs" |
+  "sentPerSecond" | "receivedPerSecond" | "history"
+> & { metricsRevision: number };
 export interface ActivityRecord {
   hostId?: string; loginIdentityId?: string; username?: string; serviceIds?: string[];
   timestamp: number;
@@ -199,6 +205,7 @@ export interface ConfigExportPreview {
 export interface Snapshot {
   services?: RemoteService[];
   loginCredentials?: LoginIdentity[];
+  credentialDeleteBlocks?: Record<string, "linked" | "undo">;
   passwordStorageSupported?: boolean;
   hosts: Host[];
   addedHostIds?: string[];
@@ -262,6 +269,11 @@ export interface CommandOutput { sequence: number; stream: "stdout" | "stderr"; 
 export interface CommandEvent { run: CommandRun; output: CommandOutput[]; reset: boolean }
 
 export interface TerminalSession {
+  agentName?: string | null;
+  historyReader?: string;
+  agentDraft?: { id: string; command: string };
+  desktopInputTurn?: string | null;
+  inputFinish?: "enter" | "key" | null;
   serviceRevision?: string;
   loginId?: string;
 

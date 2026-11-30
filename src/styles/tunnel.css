@@ -249,8 +249,7 @@ body,
 .react-flow__handle.connection-port.react-flow__handle-left { --junction-angle: 180deg; }
 .react-flow__handle.connection-port.react-flow__handle-top { --junction-angle: -90deg; }
 .react-flow__handle.connection-port.react-flow__handle-bottom { --junction-angle: 90deg; }
-.connection-port::before,
-.connection-port::after {
+.connection-port::before {
   opacity: 0;
   visibility: hidden;
   content: "";
@@ -258,29 +257,25 @@ body,
   top: 50%;
   left: 50%;
   pointer-events: none;
-}
-.connection-port[data-listening]::before,
-.connection-port[data-listening]::after { opacity: 1; visibility: visible; }
-/* Grazing light stays narrow across the rim and falls off along its length. */
-.connection-port::before {
   width: 18px;
   height: 80px;
   transform: translate(-50%, -50%) rotate(var(--junction-angle));
+  /* Fade the rim before it reaches a rounded corner. */
+  mask-image: linear-gradient(to bottom,
+    transparent calc(50% - var(--rim-before, 100px)),
+    black calc(50% - var(--rim-before, 100px) * .72),
+    black calc(50% + var(--rim-after, 100px) * .72),
+    transparent calc(50% + var(--rim-after, 100px)));
+  /* Keep the reflection at the contact point. The wire paints its own curve. */
   background:
-    radial-gradient(ellipse 4.5px 5px at 54% 50%, var(--junction-core), transparent 85%),
+    radial-gradient(ellipse 5px 6px at 53% 50%, color-mix(in oklab, var(--junction-core) 92%, transparent), transparent),
     radial-gradient(ellipse 1.35px 39px, var(--junction-core), transparent 96%),
     radial-gradient(ellipse 3.2px 27px, color-mix(in oklab, var(--junction-rim) 68%, transparent), transparent),
     radial-gradient(ellipse 8px 16px at 44% 50%, color-mix(in oklab, var(--connection-color) 34%, transparent), transparent);
 }
-/* The light opens into the edge on the wire side, then tapers into its core. */
-.connection-port::after {
-  width: 17px;
-  height: 26px;
-  transform-origin: left center;
-  transform: translateY(-50%) rotate(var(--junction-angle));
-  clip-path: path("M0 0 C0.7 8.8 1.4 11.7 7.5 12 L17 12.35 L17 13.65 L7.5 14 C1.4 14.3 0.7 17.2 0 26 Z");
-  background: radial-gradient(ellipse 17px 14px at left center,
-    var(--junction-core) 6%, var(--junction-rim) 50%, transparent);
+.connection-port[data-listening]::before {
+  opacity: 1;
+  visibility: visible;
 }
 .react-flow__handle.local-port-handle,
 .port-label-anchor button.connection-port-label {
@@ -401,10 +396,10 @@ body,
   .react-flow__handle.connection-port {
     transition: background-color 140ms, border-color 140ms;
   }
-  .connection-port::before, .connection-port::after {
+  .connection-port::before {
     transition: opacity 140ms ease, visibility 0s linear 140ms;
   }
-  .connection-port[data-listening]::before, .connection-port[data-listening]::after {
+  .connection-port[data-listening]::before {
     transition-delay: 0s;
   }
   /* Keep the sweep and particle phase across Rust rate samples. Only their
@@ -506,15 +501,20 @@ body,
 }
 .connection-icon {
   display: inline-flex;
-  flex: 0 0 20px;
-  width: 20px;
-  height: 20px;
+  flex: 0 0 var(--connection-icon-frame, 20px);
+  width: var(--connection-icon-frame, 20px);
+  height: var(--connection-icon-frame, 20px);
   align-items: center;
   justify-content: center;
   font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
-  font-size: 18px;
+  font-size: var(--connection-icon-size, 18px);
   font-weight: normal;
   line-height: 1;
+}
+.connection-icon > svg {
+  display: block;
+  width: var(--connection-icon-size, 18px);
+  height: var(--connection-icon-size, 18px);
 }
 .connection-icon-picker {
   min-width: 0;
@@ -689,8 +689,7 @@ body,
 .profile-icon-trigger:hover, .profile-icon-trigger[aria-expanded="true"] {
   background: var(--oria-color-muted);
 }
-.profile-icon-trigger > .connection-icon { width: auto; height: auto; font-size: 24px; }
-.profile-icon-trigger > .connection-icon > svg:not([class*="size-"]) { width: 25px; height: 25px; }
+.profile-icon-trigger { --connection-icon-frame: 25px; --connection-icon-size: 25px; }
 .profile-icon-edit {
   position: absolute;
   display: grid;
@@ -874,7 +873,8 @@ body,
   text-overflow: ellipsis;
 }
 .credential-row .credential-row-actions { flex: none; gap: 3px; }
-.credential-row-delete:hover, .credential-row-delete:focus-visible { color: var(--oria-color-danger); }
+.credential-row .credential-row-delete { color: var(--oria-color-danger); }
+.credential-row-delete[aria-disabled="true"] { opacity: 0.5; }
 .credential-group-empty {
   padding: 10px 12px;
   border: 1px dashed var(--oria-color-border);

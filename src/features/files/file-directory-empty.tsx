@@ -1,3 +1,4 @@
+import { formatUiError } from "@/lib/ui-message";
 import {
   EyeOff,
   FolderOpen,
@@ -50,7 +51,7 @@ export function FileDirectoryEmpty({
         role="alert"
         icon={<TriangleAlert />}
         title={t("readDirectoryFailed")}
-        description={error && t(error, { defaultValue: error })}
+        description={error && formatUiError(error, t)}
         action={
           <Button size="sm" variant="outline" onClick={retry}>
             {t("refresh")}

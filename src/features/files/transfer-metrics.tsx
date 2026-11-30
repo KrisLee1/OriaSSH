@@ -16,7 +16,7 @@ export function useTransferMetrics(task: Task): [string, string][] {
     task.elapsedMs ??
     (task.finished != null ? Math.max(0, task.finished - task.started) : null);
   const items: [string, string][] = [];
-  if (copying) items.push([t("transferSpeed"), rate(task.speed)]);
+  if (copying) items.push([t("transferSpeed"), rate(task.speed, units[3])]);
   if (elapsed != null || active(task))
     items.push([
       t("elapsed"),

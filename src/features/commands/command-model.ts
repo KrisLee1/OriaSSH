@@ -13,6 +13,15 @@ export const commandKinds = [
   "logs",
   "custom",
 ] as const;
+export function serviceActionLabel(
+  action: Pick<PresetAction, "kind" | "label">,
+  t: (key: string) => string,
+) {
+  if (action.label === action.kind || !action.label) return t(`kind.${action.kind}`);
+  if (action.kind === "custom" && ["reload", "checkConfig"].includes(action.label))
+    return t(`templates.actions.${action.label}`);
+  return action.label;
+}
 export const commandActive = (run: CommandRun) => run.finishedAt === null;
 export function allowsUnlimitedAction(
   action: PresetAction,

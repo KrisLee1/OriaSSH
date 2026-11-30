@@ -1,4 +1,4 @@
-import type { Session, Task } from "./api";
+import { isFolderPickerSession, type Session, type Task } from "./api";
 
 export type FileSide = "local" | "remote";
 
@@ -9,7 +9,8 @@ export function connectedTransferSession(
   routeKey?: string,
 ) {
   const connected = sessions.filter(
-    (session) => session.hostId === hostId && session.phase === "connected",
+    (session) => !isFolderPickerSession(session.id) &&
+      session.hostId === hostId && session.phase === "connected",
   );
   return connected.find((session) => session.id === sessionId) ??
     (routeKey ? connected.find((session) => session.routeKey === routeKey) : undefined);

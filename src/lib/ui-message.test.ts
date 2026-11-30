@@ -33,6 +33,9 @@ describe("localized error rendering", () => {
         t("error.authentication"),
       );
       expect(formatUiError("error.inputLimit", t)).toBe(t("error.inputLimit"));
+      expect(formatUiError("updateInstalling", t)).toBe(
+        t("phase.installing", { ns: "updater" }),
+      );
       const rendered = formatUiError(native, t);
       expect(rendered).toContain("C:\\SSH files\\{{literal}}: denied");
       expect(rendered).not.toContain("oria-message:");

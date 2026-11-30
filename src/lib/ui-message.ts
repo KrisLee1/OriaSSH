@@ -7,12 +7,18 @@ export function formatUiError(
   translate: TFunction,
   errorNamespace?: string,
 ) {
+  if (value === "updateInstalling") {
+    return translate("phase.installing", { ns: "updater" });
+  }
   return formatNativeMessage(
     translate(value, {
+      nsSeparator: false,
       defaultValue: translate(`error.${value}`, {
         ns: errorNamespace,
+        nsSeparator: false,
         defaultValue: value,
       }),
     }),
+    translate,
   );
 }

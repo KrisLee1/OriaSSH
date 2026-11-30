@@ -74,6 +74,8 @@ export function CommandHeader({
   const [copyText, setCopyText] = useState<TerminalCopyText | null>(null);
   const restoreInput = useRef(false);
   const heading = useRef<HTMLDivElement>(null);
+  const moreButton = useRef<HTMLButtonElement>(null);
+  const restoreHeader = useRef(false);
   const [canLimitOutput, setCanLimitOutput] = useState(false);
   const hasOutputAction = !!toggleOutput;
   useLayoutEffect(() => {
@@ -159,7 +161,6 @@ export function CommandHeader({
           onClick={() => {
             if (!commandFolded) keepHeaderVisible();
             toggleCommand();
-            requestAnimationFrame(focus);
           }}
         >
           {commandFolded ? (
@@ -183,11 +184,12 @@ export function CommandHeader({
         modal={false}
         open={copyText !== null}
         onOpenChange={(next) => {
-          if (next) restoreInput.current = false;
+          if (next) { restoreInput.current = false; restoreHeader.current = false; }
           setCopyText(next ? readCopy() : null);
         }}
       >
         <DropdownMenuTrigger
+          ref={moreButton}
           openOnHover
           delay={0}
           closeDelay={350}
@@ -205,6 +207,10 @@ export function CommandHeader({
           aria-label={t("blockActions")}
           data-terminal-block-menu=""
           finalFocus={() => {
+            if (restoreHeader.current) {
+              moreButton.current?.focus({ preventScroll: true });
+              return false;
+            }
             if (restoreInput.current) {
               focus();
               return false;
@@ -247,7 +253,7 @@ export function CommandHeader({
             <DropdownMenuItem
               data-output-action={limited ? "expand" : "collapse"}
               onClick={() => {
-                restoreInput.current = true;
+                restoreHeader.current = true;
                 if (!limited) keepHeaderVisible();
                 toggleOutput();
                 setCopyText(null);
@@ -273,6 +279,15 @@ const wholeCommand = (line: string): Candidate => ({
   cursor: line.length,
   label: line,
 });
+export function ShellInputRow({ powershell, children }: { powershell?: boolean; children: React.ReactNode }) {
+  return (
+    <div className="shell-edit" data-ssh-terminal="true" data-selectable="true">
+      <span className="shell-dollar" aria-hidden="true">{promptSymbol(powershell)}</span>
+      <div className="shell-input-body">{children}</div>
+    </div>
+  );
+}
+
 export function CommandEditor({
   query,
   history,
@@ -285,24 +300,40 @@ export function CommandEditor({
   powershell,
   profile,
   shortcut,
+  observedLine,
+  nativeComplete,
+  agentDraft,
 }: {
-  query: ShellQuery;
+  query?: ShellQuery;
+  observedLine?: string;
+  nativeComplete?: (line: string) => void;
   history: string[];
   submit: (command: string) => void;
-  raw: (data: string) => void;
+  raw?: (data: string) => void;
   review: (text: string) => void;
   inputRef: React.RefObject<HTMLTextAreaElement | null>;
   visible: boolean;
   cwd: string;
   powershell?: boolean;
   profile?: CompletionProfile;
+  agentDraft?: {
+    line: string;
+    pending: boolean;
+    change: (line: string) => void;
+    clear: () => void;
+  };
   shortcut: (
     action: NonNullable<ReturnType<typeof terminalShortcutAction>>,
   ) => void;
 }) {
   const { t } = useTranslation("terminal");
-  const [line, setLine] = useState("");
-  const [cursor, setCursor] = useState(0);
+  const [typedLine, setTypedLine] = useState("");
+  const draft = agentDraft?.line ?? typedLine;
+  const setLine = agentDraft?.change ?? setTypedLine;
+  const line = observedLine ?? draft;
+  const observing = observedLine !== undefined;
+  const [draftCursor, setCursor] = useState(draft.length);
+  const cursor = observedLine?.length ?? draftCursor;
   const library = useSavedCommands();
   const [manualMode, setMode] = useState<"complete" | "history" | null>(null);
   const [dismissed, setDismissed] = useState(false);
@@ -323,7 +354,7 @@ export function CommandEditor({
   );
   const mode = manualMode ?? (matches.length ? "saved" : null);
   const original = useRef<Draft>({ line: "", cursor: 0 });
-  const restore = useRef<number | null>(null);
+  const restore = useRef<number | null>(agentDraft ? draft.length : null);
   const listId = useId();
   const list = useRef<HTMLDivElement>(null);
   const anchor = useRef<HTMLSpanElement>(null);
@@ -348,7 +379,7 @@ export function CommandEditor({
   const remote = useShellMatches(
     query,
     cwd,
-    plan?.query,
+    query && plan?.query,
     plan?.word.prefix ?? "",
     explicit,
     !!powershell,
@@ -449,11 +480,12 @@ export function CommandEditor({
   const ghost =
     ghostIndex >= 0 ? candidates[ghostIndex].line.slice(line.length) : "";
   const apply = (draft: Draft) => {
+    if (observing) return;
     setSavedChoice(null);
     restore.current = draft.cursor;
     setLine(draft.line);
     setCursor(draft.cursor);
-    if (inputRef.current) {
+    if (inputRef.current && !observing) {
       inputRef.current.focus();
       inputRef.current.setSelectionRange(draft.cursor, draft.cursor);
     }
@@ -503,7 +535,7 @@ export function CommandEditor({
     const focused = document.activeElement;
     const pane = inputRef.current?.closest(".terminal-session-panel");
     if (
-      visible &&
+      visible && !observing && !agentDraft &&
       !(
         pane?.contains(focused) &&
         focused?.matches("button,input,[role=combobox]")
@@ -512,8 +544,8 @@ export function CommandEditor({
       !focused?.closest(".shell-block pre") &&
       !document.querySelector('[role="dialog"][data-open]')
     )
-      inputRef.current?.focus();
-  }, [visible, inputRef]);
+      inputRef.current?.focus({ preventScroll: true });
+  }, [visible, inputRef, observing, !!agentDraft]);
   useLayoutEffect(() => {
     const menu = list.current;
     const row = menu?.children[selectedRow];
@@ -541,11 +573,7 @@ export function CommandEditor({
     }
   };
   return (
-    <div className="shell-edit" data-ssh-terminal="true" data-selectable="true">
-      <span className="shell-dollar" aria-hidden="true">
-        {promptSymbol(powershell)}
-      </span>
-      <div className="shell-input-body">
+    <ShellInputRow powershell={powershell}>
         <div aria-hidden="true" className="shell-mirror">
           <span>{line.slice(0, cursor)}</span>
           <span ref={anchor} className="shell-caret-anchor" />
@@ -554,7 +582,11 @@ export function CommandEditor({
         </div>
         <textarea
           ref={inputRef}
-          aria-label={t("input")}
+          data-agent-draft={agentDraft ? "" : undefined}
+          aria-label={t(agentDraft ? "agentDraft" : "input")}
+          aria-keyshortcuts={agentDraft ? "Enter Escape" : undefined}
+          aria-busy={agentDraft?.pending || undefined}
+          readOnly={observing || agentDraft?.pending}
           aria-autocomplete="both"
           aria-controls={mode && candidates.length ? listId : undefined}
           aria-activedescendant={
@@ -595,15 +627,17 @@ export function CommandEditor({
             if (mode === "history") setMode(null);
           }}
           onKeyDown={(e) => {
-            if (composing || e.nativeEvent.isComposing) return;
+            if (composing || e.nativeEvent.isComposing ||
+                (e.key === "Enter" && e.nativeEvent.keyCode === 229) || agentDraft?.pending) return;
             const action = terminalShortcutAction(e);
             if (action && action !== "copy") {
               e.preventDefault();
               shortcut(action);
               return;
             }
+            if (observing && !["Tab", "ArrowUp", "ArrowDown", "Escape"].includes(e.key)) return;
             if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
-              if (["c", "d", "l", "z", "r"].includes(e.key)) {
+              if (raw && ["c", "d", "l", "z", "r"].includes(e.key)) {
                 e.preventDefault();
                 raw(line + String.fromCharCode(e.key.charCodeAt(0) - 96));
                 return;
@@ -627,6 +661,10 @@ export function CommandEditor({
                   accept(mode === "saved" ? Math.max(0, savedIndex) : index);
                   return;
                 }
+                if (!observing && nativeComplete && !candidates.length && line && (plan?.query === "files" || plan?.query === "dirs" || mode === "complete")) {
+                  nativeComplete(line);
+                  return;
+                }
                 if (mode === "complete" && candidates.length)
                   setIndex(
                     (i) =>
@@ -644,7 +682,7 @@ export function CommandEditor({
                   (!mode || (mode === "complete" && !candidates.length)) &&
                   e.key === "ArrowDown"
                 ) {
-                  if (library && line.trim() && !e.shiftKey) {
+                  if (!observing && library && line.trim() && !e.shiftKey) {
                     e.preventDefault();
                     setDismissed(true);
                     setMode(null);
@@ -692,11 +730,15 @@ export function CommandEditor({
                   setDismissed(true);
                   if (mode === "history") apply(original.current);
                   setMode(null);
+                } else if (agentDraft) {
+                  e.preventDefault();
+                  agentDraft.clear();
                 }
                 break;
               case "Enter":
                 if (e.shiftKey) return;
                 e.preventDefault();
+                if (agentDraft && e.repeat) return;
                 if (mode === "saved" && savedIndex >= 0) accept(savedIndex);
                 else if (mode && mode !== "saved" && candidates.length)
                   accept(historyOpen ? index : selectedRow);
@@ -758,7 +800,6 @@ export function CommandEditor({
             ))}
           </div>
         )}
-      </div>
-    </div>
+    </ShellInputRow>
   );
 }

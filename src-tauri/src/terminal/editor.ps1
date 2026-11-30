@@ -13,6 +13,23 @@ function global:Write-OriaReply([string]$kind, [string]$revision, [string[]]$fie
     }
     [Console]::Write(([string][char]27 + ']6973;' + $global:__oriaSession + ';' + $kind + ';' + $revision + ';' + $encoded + [char]7))
 }
+function global:Write-OriaNativePrompt {
+        $eligible = '0'
+        $last = Get-History -Count 1
+        if ($last -and $last.Id -ne $global:__oriaHistoryId) {
+            try {
+                $records = [Microsoft.PowerShell.PSConsoleReadLine]::GetHistoryItems()
+                if ($records -and $records[-1].CommandLine -ceq $last.CommandLine) { $eligible = '1' }
+            } catch {}
+        }
+        $global:__oriaHistoryId = $last.Id
+        Write-OriaReply nativePowerShell 0 @($PWD.Path, $HOME, $eligible, $env:VIRTUAL_ENV, $env:CONDA_DEFAULT_ENV, $env:PYENV_VERSION)
+        return ([string][char]27 + '[3J' + [char]27 + '[2J' + [char]27 + '[H> ')
+}
+if (Get-Variable -Name __oriaAgentReader -Scope Global -ValueOnly -ErrorAction SilentlyContinue) {
+    function global:prompt { Write-OriaNativePrompt }
+    return
+}
 try {
     $null = Get-PSReadLineOption -ErrorAction Stop
     $testDataDir = $env:ORIASSH_TEST_DATA_DIR
@@ -103,6 +120,15 @@ function global:PSConsoleHostReadLine {
                     }
                     Write-OriaReply release $seq @('accepted')
                     return $value
+                }
+                'delegate' {
+                    function global:prompt { Write-OriaNativePrompt }
+                    if ($global:__oriaNativeReader) {
+                        Set-Item Function:global:PSConsoleHostReadLine -Value $global:__oriaNativeReader
+                    }
+                    [Console]::Write((Write-OriaNativePrompt))
+                    if ($global:__oriaNativeReader) { return (& $global:__oriaNativeReader) }
+                    return [Console]::ReadLine()
                 }
                 'raw' {
                     Write-OriaReply release $seq

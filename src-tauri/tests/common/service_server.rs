@@ -1,6 +1,8 @@
 #![allow(dead_code)]
 #[path = "posix_shell.rs"]
 mod posix_shell;
+#[path = "service_sftp.rs"]
+mod service_sftp;
 use russh::{
     keys::{Algorithm, PrivateKey},
     server::{self, Auth, Server as _, Session},
@@ -53,6 +55,9 @@ pub struct Fixture {
     pub shutdown: CancellationToken,
     children: Arc<Mutex<BTreeMap<ChannelId, CancellationToken>>>,
     foreground: BTreeMap<ChannelId, Arc<TcpListener>>,
+    shells: std::collections::BTreeSet<ChannelId>,
+    inputs: BTreeMap<ChannelId, tokio::sync::mpsc::Sender<Vec<u8>>>,
+    channels: Arc<Mutex<BTreeMap<ChannelId, Channel<server::Msg>>>>,
 }
 impl server::Server for Fixture {
     type Handler = Self;
@@ -66,6 +71,9 @@ impl server::Server for Fixture {
             shutdown: self.shutdown.clone(),
             children: Default::default(),
             foreground: Default::default(),
+            inputs: Default::default(),
+            channels: Default::default(),
+            shells: Default::default(),
         }
     }
 }
@@ -87,11 +95,29 @@ impl server::Handler for Fixture {
     }
     async fn channel_open_session(
         &mut self,
-        _: Channel<server::Msg>,
+        channel: Channel<server::Msg>,
         reply: server::ChannelOpenHandle,
         _: &mut Session,
     ) -> Result<(), Self::Error> {
+        self.channels.lock().unwrap().insert(channel.id(), channel);
         reply.accept().await;
+        Ok(())
+    }
+    async fn subsystem_request(
+        &mut self,
+        ch: ChannelId,
+        name: &str,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let channel = self.channels.lock().unwrap().remove(&ch);
+        if let Some(channel) = channel.filter(|_| name == "sftp") {
+            let root = self.home.path().canonicalize()?.join("reports");
+            session.channel_success(ch)?;
+            russh_sftp::server::run(channel.into_stream(), service_sftp::Downloads::new(root))
+                .await;
+        } else {
+            session.channel_failure(ch)?;
+        }
         Ok(())
     }
     async fn channel_open_direct_tcpip(
@@ -138,9 +164,57 @@ impl server::Handler for Fixture {
         Ok(())
     }
     async fn channel_close(&mut self, ch: ChannelId, _: &mut Session) -> Result<(), Self::Error> {
+        self.channels.lock().unwrap().remove(&ch);
+        self.shells.remove(&ch);
         if let Some(c) = self.children.lock().unwrap().remove(&ch) {
             c.cancel();
         }
+        Ok(())
+    }
+    async fn pty_request(
+        &mut self,
+        ch: ChannelId,
+        _: &str,
+        _: u32,
+        _: u32,
+        _: u32,
+        _: u32,
+        _: &[(russh::Pty, u32)],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        session.channel_success(ch)?;
+        Ok(())
+    }
+    async fn shell_request(
+        &mut self,
+        ch: ChannelId,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.channels.lock().unwrap().remove(&ch);
+        self.shells.insert(ch);
+        session.channel_success(ch)?;
+        session.data(ch, b"fixture terminal ready\r\n".to_vec())?;
+        Ok(())
+    }
+    async fn data(
+        &mut self,
+        ch: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        if self.shells.contains(&ch) {
+            if data == b"user-after-adopt\r" {
+                std::fs::write(self.home.path().join("reports/desktop-typed"), b"ok")?;
+            }
+            session.data(ch, data.to_vec())?;
+        }
+        if let Some(input) = self.inputs.get(&ch) {
+            let _ = input.send(data.to_vec()).await;
+        }
+        Ok(())
+    }
+    async fn channel_eof(&mut self, ch: ChannelId, _: &mut Session) -> Result<(), Self::Error> {
+        self.inputs.remove(&ch);
         Ok(())
     }
     async fn exec_request(
@@ -149,6 +223,7 @@ impl server::Handler for Fixture {
         command: &[u8],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        self.channels.lock().unwrap().remove(&ch);
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.history
             .lock()
@@ -185,10 +260,52 @@ impl server::Handler for Fixture {
         self.children.lock().unwrap().insert(ch, token.clone());
         let handle = session.handle();
         let health_port = self.health_port;
+        // Only run our fixed handlers with a canonical base64 selection inside the fixture root.
+        let root = self.home.path().canonicalize().unwrap().join("reports");
+        let scoped = [
+            include_str!("../../src/agent/remote/scoped_sftp.py"),
+            include_str!("../../src/agent/remote/scoped_write.py"),
+            include_str!("../../src/agent/remote/project_worker.py"),
+        ]
+        .iter()
+        .any(|helper| {
+            let escaped = helper.replace(char::from(39), r#"'"'"'"#);
+            let prefix = format!("/usr/bin/python3 -I -S -c '{escaped}' '");
+            let Some(selection) = std::str::from_utf8(command)
+                .ok()
+                .and_then(|s| s.strip_prefix(&prefix))
+                .and_then(|s| s.strip_suffix(char::from(39)))
+                .and_then(|s| data_encoding::BASE64.decode(s.as_bytes()).ok())
+                .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            else {
+                return false;
+            };
+            selection[0]
+                .as_str()
+                .is_some_and(|s| std::path::Path::new(s) == root)
+                && selection[1]
+                    .as_str()
+                    .is_some_and(|s| std::path::Path::new(s).starts_with(&root))
+        });
+        let mut input = if scoped {
+            let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(8);
+            self.inputs.insert(ch, tx);
+            Some(rx)
+        } else {
+            None
+        };
         let script = match command {
+            c if scoped => String::from_utf8(c.to_vec()).unwrap(),
+            b"'fixture-once' '--json' '--help'" => {
+                "printf 'once-ok'; printf 'once-error' >&2; exit 7".into()
+            }
+            b"'fixture-activity'" => {
+                "while test ! -f reports/activity-complete; do sleep 0.1; done".into()
+            }
             b"fixture-start" => "touch started; printf 'started\\n'".into(),
             b"fixture-stop" => "rm -f started; printf 'stopped\\n'".into(),
             b"vncserver -list" | b"'tigervncserver' '-list'" => "cat vnc-session-list".into(),
+            b"'uname' '-s'" | b"'/usr/bin/uname' '-s'" => "uname -s".into(),
             b"fixture-status" => {
                 "if test -f started; then printf 'running\\n'; else printf 'stopped\\n'; exit 3; fi"
                     .into()
@@ -234,12 +351,25 @@ impl server::Handler for Fixture {
                 }
                 p
             };
+            if input.is_some() {
+                process.stdin(std::process::Stdio::piped());
+            }
             let mut child = process
                 .kill_on_drop(true)
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
                 .spawn()
                 .unwrap();
+            if let (Some(mut rx), Some(mut stdin)) = (input.take(), child.stdin.take()) {
+                tokio::spawn(async move {
+                    use tokio::io::AsyncWriteExt;
+                    while let Some(buf) = rx.recv().await {
+                        if stdin.write_all(&buf).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
             let mut out = child.stdout.take().unwrap();
             let mut err = child.stderr.take().unwrap();
             let stdout = handle.clone();
@@ -298,6 +428,9 @@ pub async fn start() -> (u16, Fixture, tokio::task::JoinHandle<()>) {
         shutdown: CancellationToken::new(),
         children: Default::default(),
         foreground: Default::default(),
+        inputs: Default::default(),
+        shells: Default::default(),
+        channels: Default::default(),
     };
     let home = fixture.home.clone();
     let cancel = fixture.shutdown.clone();

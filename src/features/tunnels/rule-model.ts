@@ -100,21 +100,6 @@ export function displayedRoute(
     bindPort: runtime.boundPort,
   };
 }
-export function rulePath(
-  rule: ForwardRoute,
-  host: string,
-  local = "此电脑",
-  auto = "Auto",
-) {
-  const bind = endpoint(
-    rule.bindAddress,
-    rule.bindPort || (rule.kind === "R" ? "…" : auto),
-  );
-  const target = endpoint(rule.targetHost, rule.targetPort || "…");
-  if (rule.kind === "R") return `${host} ${bind} → ${local} ${target}`;
-  if (rule.kind === "D") return `${local} SOCKS5 ${bind} → ${host} (DNS / TCP)`;
-  return `${local} ${bind} → ${host} ${target}`;
-}
 export function networkChanged(before: Rule, after: Rule) {
   const {
     name: _a,

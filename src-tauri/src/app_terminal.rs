@@ -1,6 +1,23 @@
 use super::*;
 use crate::terminal::{self, Frame, Session};
 use tauri::ipc::Channel;
+pub(super) struct TerminalWorker {
+    pub(super) join: JoinHandle<()>,
+    finished: CancellationToken,
+}
+
+impl TerminalWorker {
+    pub(super) fn spawn(task: impl std::future::Future<Output = ()> + Send + 'static) -> Self {
+        let finished = CancellationToken::new();
+        let guard = finished.clone().drop_guard();
+        let join = tokio::spawn(async move {
+            let _guard = guard;
+            task.await;
+        });
+        Self { join, finished }
+    }
+}
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Open {
@@ -71,14 +88,66 @@ pub async fn open_local_terminal(
     }
     let id = scope.session_id("terminal");
     let shell = terminal::local::shell();
-    let label = std::path::Path::new(&shell)
+    let session = local_session(
+        id.clone(),
+        request_id,
+        client_id,
+        None,
+        &shell,
+        (cols, rows),
+    );
+    let mut workers = state.terminal_workers.lock().await;
+    let (session, cancel, input) = state.terminals.register(session)?;
+    state
+        .terminals
+        .bind_command_route(&session.id, "local".into());
+    if scope.lifetime.is_cancelled() {
+        cancel.cancel();
+    }
+    if let Some(input) = input {
+        let manager = state.terminals.clone();
+        let changed_manager = manager.clone();
+        let changed_app = app.clone();
+        let changed: terminal::Changed = Arc::new(move || {
+            crate::workspace::publish_terminals(&changed_app, changed_manager.list())
+        });
+        let job = TerminalWorker::spawn(terminal::local::execute(
+            manager,
+            id.clone(),
+            shell,
+            cancel,
+            input,
+            changed,
+        ));
+        workers.retain(|_, job| !job.join.is_finished());
+        workers.insert(id, job);
+    }
+    drop(workers);
+    crate::workspace::publish_terminals(&app, state.terminals.list());
+    Ok(session)
+}
+
+pub(super) fn local_session(
+    id: String,
+    request_id: String,
+    client_id: String,
+    agent_name: Option<String>,
+    shell: &str,
+    dimensions: (u32, u32),
+) -> Session {
+    let label = std::path::Path::new(shell)
         .file_name()
         .and_then(|s| s.to_str())
-        .unwrap_or(&shell)
+        .unwrap_or(shell)
         .to_owned();
-    let session = Session {
+    Session {
+        input_finish: None,
+        desktop_input_turn: None,
+        history_reader: None,
+        agent_draft: None,
+        agent_name,
         local: true,
-        id: id.clone(),
+        id,
         request_id,
         client_id,
         host_id: String::new(),
@@ -86,7 +155,7 @@ pub async fn open_local_terminal(
         login_id: None,
         service_revision: None,
         host_name: String::new(),
-        endpoint: shell.clone(),
+        endpoint: shell.to_owned(),
         label,
         service_id: None,
         action_id: None,
@@ -101,34 +170,9 @@ pub async fn open_local_terminal(
         error: None,
         fingerprint: None,
         verification_endpoint: None,
-        cols,
-        rows,
-    };
-    let (session, cancel, input) = state.terminals.register(session)?;
-    if scope.lifetime.is_cancelled() {
-        cancel.cancel();
+        cols: dimensions.0,
+        rows: dimensions.1,
     }
-    if let Some(input) = input {
-        let manager = state.terminals.clone();
-        let changed_manager = manager.clone();
-        let changed_app = app.clone();
-        let changed: terminal::Changed = Arc::new(move || {
-            crate::workspace::publish_terminals(&changed_app, changed_manager.list())
-        });
-        let job = tokio::spawn(terminal::local::execute(
-            manager,
-            id.clone(),
-            shell,
-            cancel,
-            input,
-            changed,
-        ));
-        let mut workers = state.terminal_workers.lock().await;
-        workers.retain(|_, job| !job.is_finished());
-        workers.insert(id, job);
-    }
-    crate::workspace::publish_terminals(&app, state.terminals.list());
-    Ok(session)
 }
 
 async fn launch(
@@ -267,6 +311,11 @@ async fn launch(
         active.clone(),
     )?;
     let summary = Session {
+        input_finish: None,
+        desktop_input_turn: None,
+        history_reader: None,
+        agent_draft: None,
+        agent_name: None,
         local: false,
         rule_id: profile
             .as_ref()
@@ -308,6 +357,7 @@ async fn launch(
         cols: request.cols,
         rows: request.rows,
     };
+    let mut workers = state.terminal_workers.lock().await;
     let (summary, cancel, input) = state.terminals.register(summary)?;
     if scope.lifetime.is_cancelled() {
         cancel.cancel();
@@ -315,6 +365,9 @@ async fn launch(
     let Some(input) = input else {
         return Ok(summary);
     };
+    state
+        .terminals
+        .bind_command_route(&summary.id, crate::service_control::identity(&route));
     let changed_state = state.clone();
     let changed_app = app.clone();
     let changed: terminal::Changed = Arc::new(move || {
@@ -406,7 +459,7 @@ async fn launch(
     let job = id.clone();
     let task_state = state.clone();
     let history_app = app.clone();
-    let join = tokio::spawn(async move {
+    let join = TerminalWorker::spawn(async move {
         terminal::execute(
             task_state.terminals.clone(),
             job.clone(),
@@ -435,9 +488,9 @@ async fn launch(
         }
         task_state.trust.lock().unwrap().remove(&job);
     });
-    let mut workers = state.terminal_workers.lock().await;
-    workers.retain(|_, job| !job.is_finished());
+    workers.retain(|_, job| !job.join.is_finished());
     workers.insert(id, join);
+    drop(workers);
     crate::workspace::publish_terminals(&app, state.terminals.list());
     crate::desktop::update_service_tray(&app);
     Ok(summary)
@@ -446,12 +499,15 @@ async fn launch(
 pub fn attach_terminal(
     state: tauri::State<Arc<AppState>>,
     window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
     id: String,
     client_id: String,
     on_event: Channel<Frame>,
 ) -> Result<(), String> {
     crate::workspace::scope(&window)?.check(&id)?;
-    state.terminals.attach(&id, &client_id, on_event)
+    state.terminals.attach(&id, &client_id, on_event)?;
+    crate::workspace::publish_terminals(&app, state.terminals.list());
+    Ok(())
 }
 #[tauri::command]
 pub fn ack_terminal(
@@ -463,6 +519,26 @@ pub fn ack_terminal(
 ) -> Result<(), String> {
     crate::workspace::scope(&window)?.check(&id)?;
     state.terminals.ack(&id, &client_id, sequence)
+}
+#[tauri::command]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Tauri decodes the existing flat terminal history request by argument name."
+)]
+pub fn record_terminal_command(
+    state: tauri::State<Arc<AppState>>,
+    window: tauri::WebviewWindow,
+    id: String,
+    client_id: String,
+    command: String,
+    cwd: String,
+    output: String,
+    truncated: bool,
+) -> Result<(), String> {
+    crate::workspace::scope(&window)?.check(&id)?;
+    state
+        .terminals
+        .record_command(&id, &client_id, command, cwd, output, truncated)
 }
 #[tauri::command]
 pub fn terminal_input(
@@ -507,8 +583,23 @@ pub async fn close_terminal(
 ) -> Result<(), String> {
     crate::workspace::scope(&window)?.check(&id)?;
     state.terminals.cancel(&id, &client_id)?;
-    if let Some(job) = state.terminal_workers.lock().await.remove(&id) {
-        job.await.map_err(|_| "cleanup")?;
+    join_terminal_worker(&state, &id).await
+}
+
+pub(super) async fn join_terminal_worker(state: &AppState, id: &str) -> Result<(), String> {
+    // Leave the worker visible to shutdown while waiting, and let other terminals launch.
+    let finished = state
+        .terminal_workers
+        .lock()
+        .await
+        .get(id)
+        .map(|w| w.finished.clone());
+    if let Some(finished) = finished {
+        finished.cancelled().await;
+        let worker = state.terminal_workers.lock().await.remove(id);
+        if let Some(worker) = worker {
+            worker.join.await.map_err(|_| "cleanup")?;
+        }
     }
     Ok(())
 }
@@ -550,7 +641,7 @@ mod tests {
         let worker_release = release.clone();
         state.terminal_workers.lock().await.insert(
             "terminal:test".into(),
-            tokio::spawn(async move {
+            TerminalWorker::spawn(async move {
                 worker_cancel.cancelled().await;
                 worker_release.notified().await;
                 manager.finish("terminal:test", "interrupted", Some("remoteUnknown".into()));
@@ -561,6 +652,21 @@ mod tests {
         windows.reset("main", false);
         state.close_workspace(&windows.reset("main", false).unwrap());
         cancel.cancelled().await;
+        let closing = join_terminal_worker(&state, "terminal:test");
+        tokio::pin!(closing);
+        tokio::select! {
+            biased;
+            _ = &mut closing => panic!("close finished before terminal cleanup"),
+            _ = tokio::task::yield_now() => {}
+        }
+        assert_eq!(
+            state
+                .terminal_workers
+                .try_lock()
+                .expect("close held the worker registry")
+                .len(),
+            1
+        );
         let preparing = {
             let state = state.clone();
             tokio::spawn(async move { state.prepare_update(&["terminal:test".into()]).await })
@@ -572,6 +678,7 @@ mod tests {
         assert!(!preparing.is_finished());
         release.notify_one();
         preparing.await.unwrap().unwrap();
+        closing.await.unwrap();
         state.stop_all().await;
         state.finish_update_attempt();
         assert!(state.active_work_ids().await.is_empty());
@@ -580,4 +687,38 @@ mod tests {
         assert!(state.commands.list().is_empty());
         assert!(!state.path.exists());
     }
+}
+
+#[tauri::command]
+pub fn set_active_terminal_panes(
+    state: tauri::State<Arc<AppState>>,
+    window: tauri::WebviewWindow,
+    ids: Vec<String>,
+    groups: Option<Vec<Vec<String>>>,
+) -> Result<(), String> {
+    let scope = crate::workspace::scope(&window)?;
+    if !scope.main() || ids.len() > 64 {
+        return Err("invalid_panes".into());
+    }
+    let groups = groups.unwrap_or_else(|| vec![ids.clone()]);
+    if groups.len() > 64 || groups.iter().map(Vec::len).sum::<usize>() > 64 {
+        return Err("invalid_panes".into());
+    }
+    for id in ids.iter().chain(groups.iter().flatten()) {
+        scope.check(id)?;
+    }
+    state.terminals.select_panes(ids);
+    state.terminals.select_pane_groups(groups);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn clear_terminal_commands(
+    state: tauri::State<Arc<AppState>>,
+    window: tauri::WebviewWindow,
+    id: String,
+    client_id: String,
+) -> Result<(), String> {
+    crate::workspace::scope(&window)?.check(&id)?;
+    state.terminals.clear_commands(&id, &client_id)
 }

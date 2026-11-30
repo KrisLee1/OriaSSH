@@ -2,6 +2,7 @@
 name = "oria-ssh"
 version = "1.0.0"
 edition = "2021"
+default-run = "oria-ssh"
 license = "GPL-3.0-only"
 
 [lib]
@@ -13,12 +14,15 @@ cc = "1"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+quick-xml = "0.42"
+ring = "0.17.14"
 portable-pty = "=0.9.0"
 tempfile = "3"
 tauri = { version = "2", features = ["macos-private-api", "tray-icon", "image-png"] }
 tauri-plugin-shell = "=2.3.5"
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["rt"] }
+futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 unicode-segmentation = "1.13.3"
@@ -48,13 +52,12 @@ security-framework = "3.7"
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39.1"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_Storage_FileSystem"] }
-windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem", "Win32_System_Power", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_Security_Credentials"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem", "Win32_System_Power", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_Security_Credentials", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_System_Threading"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
 tauri = { version = "2", features = ["test"] }
 rand = "0.10"
-futures-util = "0.3"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

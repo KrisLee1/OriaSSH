@@ -153,15 +153,27 @@ export const TerminalOutput = memo(function TerminalOutput({
   detailed,
   blockId,
   autoLimit,
+  previewPositions,
 }: {
   text: string;
   runs?: OutputRun[];
   limited: boolean;
   detailed: boolean;
   blockId: number;
+  previewPositions: Map<number, number>;
   autoLimit?: (id: number) => void;
 }) {
   const [element, setElement] = useState<HTMLPreElement | null>(null);
+  useLayoutEffect(() => {
+    if (!limited || !element) return;
+    element.scrollTop = previewPositions.get(blockId) ?? 0;
+    const remember = () => {
+      if (element.clientHeight && element.scrollHeight > element.clientHeight)
+        previewPositions.set(blockId, element.scrollTop);
+    };
+    element.addEventListener("scroll", remember, { passive: true });
+    return () => element.removeEventListener("scroll", remember);
+  }, [blockId, element, limited, previewPositions]);
   const pages = useMemo(() => indexOutput(text, runs), [text, runs]);
   useLayoutEffect(() => {
     const pane = element?.closest<HTMLElement>(".shell-transcript");

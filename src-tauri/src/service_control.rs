@@ -373,14 +373,14 @@ pub struct Request {
     pub forward: Option<Forward>,
 }
 // Capture a bounded complete probe response independently of the display tail.
-async fn channel(
+pub(crate) async fn channel(
     connection: &tunnel::Connection,
     action: &Action,
     cancel: &CancellationToken,
     validate: &Arc<dyn Fn() -> bool + Send + Sync>,
     output: impl Fn(&str, &[u8]),
-    submitted: impl Fn(),
-    foreground: impl Fn(),
+    (submitted, foreground): (impl Fn(), impl Fn()),
+    close_stdin: bool,
 ) -> Outcome {
     let mut out = Outcome::failed("notExecuted");
     let opened = tokio::select! {biased;_=cancel.cancelled()=>None,r=tokio::time::timeout(Duration::from_secs(15),connection.open_session())=>r.ok().and_then(Result::ok)};
@@ -433,6 +433,9 @@ async fn channel(
             .await
             .is_err()
         {
+            return ("unknown", Some("remoteUnknown".into()));
+        }
+        if close_stdin && ch.eof().await.is_err() {
             return ("unknown", Some("remoteUnknown".into()));
         }
         loop {
@@ -556,6 +559,9 @@ struct Controller<'a> {
 }
 impl Controller<'_> {
     async fn step(&self, kind: &str, action: &Action, attempt: u32) -> Outcome {
+        if self.cancel.is_cancelled() || !(self.request.validate)() {
+            return Outcome::failed("staleAction");
+        }
         self.manager.change(self.id, |r| {
             r.phase = match kind {
                 "status" => "checking-status",
@@ -591,12 +597,15 @@ impl Controller<'_> {
             self.cancel,
             &self.request.validate,
             |stream, bytes| self.manager.output(self.id, stream, bytes),
-            || self.manager.change(self.id, |r| r.submitted = true),
-            || {
-                self.manager
-                    .change(self.id, |r| r.phase = "foreground-running".into());
-                (self.request.changed)();
-            },
+            (
+                || self.manager.change(self.id, |r| r.submitted = true),
+                || {
+                    self.manager
+                        .change(self.id, |r| r.phase = "foreground-running".into());
+                    (self.request.changed)();
+                },
+            ),
+            false,
         )
         .await;
         self.manager.change(self.id, |r| {
@@ -955,7 +964,10 @@ pub async fn execute(
         other => {
             let error = match other {
                 Err(e) => match e.kind {
-                    FailureKind::Authentication => "authentication",
+                    FailureKind::Authentication => {
+                        manager.change(&id, |run| run.auth_host_id = e.auth_host_id);
+                        "authentication"
+                    }
                     FailureKind::HostKey => "hostKey",
                     FailureKind::Timeout => "connectionTimeout",
                     _ => "connectionFailed",

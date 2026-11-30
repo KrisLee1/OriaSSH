@@ -47,7 +47,7 @@ import {
 } from "./preset-commands";
 import { RuleEditor } from "@/features/tunnels/rule-editor";
 import { emptyHost, emptyRule } from "@/features/tunnels/rule-model";
-import { newService } from "./command-model";
+import { newService, serviceActionLabel } from "./command-model";
 import { manageServiceWithSystemd, restoreSystemdCommand, systemdService, systemdUnit } from "./systemd-service";
 import type { RemoteService, Snapshot, ServiceTemplate } from "@/types";
 import catalog from "@/features/tunnels/connection-icon-catalog.json";
@@ -114,6 +114,13 @@ function base(resource: string): ServiceTemplate {
   };
 }
 describe("service configuration", () => {
+  it("localizes built-in action labels while preserving authored button names", () => {
+    const t = i18n.getFixedT("zh-CN", "commands");
+    expect(serviceActionLabel({ kind: "start", label: "start" }, t)).toBe("启动");
+    expect(serviceActionLabel({ kind: "custom", label: "reload" }, t)).toBe("重新加载");
+    expect(serviceActionLabel({ kind: "start", label: "Start DSH" }, t)).toBe("Start DSH");
+  });
+
   it("lists host services with their own addresses and controls, independently of their forwards", () => {
     const rules = [
       ...["one", "two", "legacy"].map((id) => ({ ...emptyRule(host.id), id })),
@@ -162,7 +169,7 @@ describe("service configuration", () => {
       </PresetCommandProvider>,
     );
     expect(html).toContain(i18n.t("addService", { ns: "commands" }));
-    expect(html).not.toContain(i18n.t("manageServices", { ns: "commands" }));
+    expect(html).not.toMatch(/Manage services|管理服务/u);
     expect(html).not.toContain("host-card-group-title");
   });
   it("uses the linked L path inside the service card without a second address or action row", () => {
@@ -565,7 +572,7 @@ describe("service configuration", () => {
     result.name = "Custom service";
     result.actions[0].invocation!.arguments[0].name = "--modified";
     result.control!.statusProbe!.runningCodes.push(7);
-    expect(template.actions[0].invocation!.arguments[0].name).toBe("");
+    expect(template.actions[0].invocation!.arguments[0].name).toBe("--profile");
     expect(template.control.statusProbe!.runningCodes).toEqual([0]);
   });
   it("replaces stale decoration and commands when importing a generic service template", () => {
@@ -758,7 +765,7 @@ describe("service configuration", () => {
     expect(preset.icon).toBe("dsh");
     expect(preset.category).toBe("inference");
     expect(renderInvocation(preset.launch!)).toBe(
-      "'dsh' 'web' '--port' '{{service.port}}'",
+      "'dsh' '--profile' 'web' '--host' '127.0.0.1' '--port' '{{service.port}}'",
     );
     const dsh = applyLaunchTemplate(base("unused"), preset, preset.launch);
     expect(dsh.actions).toHaveLength(1);

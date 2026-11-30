@@ -117,7 +117,18 @@ pub(super) async fn start(
     app: tauri::AppHandle,
     request: Start,
 ) -> Result<Run, String> {
+    start_guarded(state, app, request, None).await
+}
+pub(super) async fn start_guarded(
+    state: Arc<AppState>,
+    app: tauri::AppHandle,
+    request: Start,
+    guard: Option<agent::remote::Lease>,
+) -> Result<Run, String> {
     let _launch = state.workers.lock().await;
+    if guard.as_ref().is_some_and(|lease| !lease.valid(&state)) {
+        return Err("denied".into());
+    }
     state.allow_launch()?;
     if uuid::Uuid::parse_str(&request.request_id).is_err()
         || request.secrets.len() > 32
@@ -157,7 +168,26 @@ pub(super) async fn start(
         ),
     };
     let execution_host = service.execution_login(target_host, request.login_id.as_deref())?;
-    let mut frozen = route(&snapshot, execution_host)?;
+    let guard_routes = guard
+        .as_ref()
+        .map(|lease| lease.effective_routes(&state))
+        .transpose()?;
+    let mut frozen = match &guard_routes {
+        Some((command, _)) => command.clone(),
+        None => route(&snapshot, execution_host.clone())?,
+    };
+    if !frozen
+        .last()
+        .is_some_and(|candidate| candidate.same_connection(&execution_host))
+    {
+        return Err("staleAction".into());
+    }
+    if guard
+        .as_ref()
+        .is_some_and(|lease| !lease.matches_route(&frozen))
+    {
+        return Err("staleAction".into());
+    }
     if let Some(run) = state.commands.existing(
         &request.request_id,
         &service.id,
@@ -239,10 +269,19 @@ pub(super) async fn start(
         if service.control.start_action_id.is_none() {
             return Err("startActionMissing".into());
         }
-        let target_route = route(
-            &snapshot,
-            target_host.login(r.login_identity_id.as_deref())?,
-        )?;
+        let target_route = match &guard_routes {
+            Some((_, forward)) => forward.clone(),
+            None => route(
+                &snapshot,
+                target_host.login(r.login_identity_id.as_deref())?,
+            )?,
+        };
+        if guard
+            .as_ref()
+            .is_some_and(|lease| !lease.matches_forward_route(&target_route))
+        {
+            return Err("staleAction".into());
+        }
         if target_route.iter().any(|h| !h.diagnostics.is_empty()) {
             return Err("hostBlocked".into());
         }
@@ -251,8 +290,12 @@ pub(super) async fn start(
     } else {
         None
     };
-    let id = format!("command:{}", uuid::Uuid::new_v4());
+    let id = match &guard {
+        Some(lease) => format!("command:agent:{}:{}", lease.id, uuid::Uuid::new_v4()),
+        None => format!("command:{}", uuid::Uuid::new_v4()),
+    };
     let run = Run {
+        auth_host_id: None,
         login_id: Some(host.login_id()),
         id: id.clone(),
         request_id: request.request_id,
@@ -305,7 +348,13 @@ pub(super) async fn start(
         &request.remember_host_ids,
         active.clone(),
     )?;
-    let (run, cancel, created) = state.commands.register(run)?;
+    let (run, cancel, created) = state.commands.register_with_cancel(
+        run,
+        guard
+            .as_ref()
+            .map(|lease| lease.cancel.child_token())
+            .unwrap_or_default(),
+    )?;
     if !created {
         return Ok(run);
     }
@@ -343,7 +392,14 @@ pub(super) async fn start(
     let revision = service.revision.clone();
     let service_id = service.id.clone();
     let rule = target_rule.clone();
+    let validation_guard = guard.clone();
     let validate: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
+        if validation_guard
+            .as_ref()
+            .is_some_and(|lease| !lease.valid(&check_state))
+        {
+            return false;
+        }
         let now = check_state.snapshot();
         check_state.allow_launch().is_ok()
             && now
@@ -358,9 +414,14 @@ pub(super) async fn start(
                 })
             })
             && rule.as_ref().is_none_or(|r| {
-                now.rules
-                    .iter()
-                    .any(|saved| saved.id == r.id && saved.same_connection(r))
+                now.rules.iter().any(|saved| {
+                    saved.id == r.id
+                        && if validation_guard.is_some() {
+                            crate::app::agent_forward_matches(saved, r)
+                        } else {
+                            saved.same_connection(r)
+                        }
+                })
             })
     });
     let forward = forward_rule.map(|(rule, expected_route)| {
@@ -368,11 +429,9 @@ pub(super) async fn start(
             .active_login_id
             .clone()
             .unwrap_or_else(|| crate::model::primary_login_id(&host.id));
-        let same_login = rule
-            .login_identity_id
-            .clone()
-            .unwrap_or_else(|| crate::model::primary_login_id(&rule.host_id))
-            == command_login;
+        let same_login = expected_route
+            .last()
+            .is_some_and(|host| host.login_id() == command_login);
         let context = ForwardContext {
             expected_route,
             rule,
@@ -390,6 +449,7 @@ pub(super) async fn start(
             job: id.clone(),
             validate: validate.clone(),
             changed: changed.clone(),
+            agent: guard.clone(),
         };
         let state = state.clone();
         let app = app.clone();
@@ -461,6 +521,7 @@ struct ForwardContext {
     job: String,
     validate: Arc<dyn Fn() -> bool + Send + Sync>,
     changed: control::Changed,
+    agent: Option<agent::remote::Lease>,
 }
 fn runtime_route_matches(expected: &[Host], runtime: &Runtime) -> bool {
     let actual: Vec<_> = runtime
@@ -489,6 +550,7 @@ async fn connect_forward(
         job,
         validate,
         changed,
+        agent,
     } = context;
     if cancel.is_cancelled() || !validate() {
         return Err("staleAction".into());
@@ -504,13 +566,17 @@ async fn connect_forward(
             jumps: values,
             remember,
         },
-        Some(expected_route.clone()),
+        Some(LaunchGuard {
+            route: expected_route.clone(),
+            agent: agent.as_ref().map(agent::remote::Lease::persistent_forward),
+            workflow_cancel: Some(cancel.clone()),
+        }),
     )
     .await;
     let created = match launch {
         Ok(()) => true,
         Err(e) if e == "forwardAlreadyActive" => false,
-        Err(e) if e == "forwardChanged" => return Err(e),
+        Err(e) if matches!(e.as_str(), "forwardChanged" | "staleAction") => return Err(e),
         Err(_) => return Err("forwardFailed".into()),
     };
     let run_id = state

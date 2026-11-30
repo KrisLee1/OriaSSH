@@ -1,3 +1,4 @@
+import { formatUiError } from "@/lib/ui-message";
 import { useId, useRef, useState } from "react";
 import {
   CopyPlus,
@@ -69,12 +70,12 @@ export function TransferConflictContent({
       </div>
       {task.error && task.error !== "conflict" && (
         <p className="files-error">
-          {t(task.error, { defaultValue: task.error })}
+          {formatUiError(task.error, t)}
         </p>
       )}
       {error && (
         <p role="alert" className="files-error">
-          {t(error, { defaultValue: error })}
+          {formatUiError(error, t)}
         </p>
       )}
       <DialogFooter className="files-conflict-footer sm:flex-wrap">

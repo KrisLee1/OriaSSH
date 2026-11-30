@@ -1,3 +1,4 @@
+import { formatUiError } from "@/lib/ui-message";
 import {
   ArrowRightLeft,
   Download,
@@ -46,17 +47,104 @@ import { TransferBatchDetails } from "./transfer-batch-details";
 import { TransferPaths } from "./transfer-paths";
 import { TransferMetrics, useTransferMetrics } from "./transfer-metrics";
 
-export function TransferItem({
+function DeleteItem({
   task,
-  canResolve = true,
   onAction,
-  onBatchOpenChange,
 }: {
+  task: Task;
+  onAction: (action: string) => void;
+}) {
+  const { t } = useTranslation("files");
+  const progress = task.deletion!;
+  const name = task.sources.map((path) => path.split("/").at(-1)).join(", ");
+  const error =
+    task.phase === "failed" && task.error && formatUiError(task.error, t);
+  const action =
+    progress.canCancel && task.phase === "deleting"
+      ? "cancel"
+      : canClearTransfer(task)
+        ? "clear"
+        : null;
+  return (
+    <article
+      className="files-transfer-row"
+      data-transfer-task={task.id}
+      data-file-delete=""
+    >
+      <FileArtwork
+        className="files-transfer-artwork"
+        kind={task.sources.length > 1 ? "batch" : task.sourceKinds?.[0]}
+        name={task.sources[0] || ""}
+      />
+      <div className="files-transfer-heading">
+        <div className="files-transfer-name">
+          <strong title={task.sources.join("\n")}>{name}</strong>
+          <span className="files-transfer-direction" title={t("delete")}>
+            <Trash2 aria-label={t("delete")} />
+          </span>
+        </div>
+        <Badge
+          variant="ghost"
+          role="status"
+          className={`files-transfer-state files-state-${task.phase}`}
+        >
+          {t(task.phase)}
+        </Badge>
+        {action && (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={t(action)}
+            title={t(action)}
+            onClick={() => onAction(action)}
+          >
+            {action === "cancel" ? <X /> : <Trash2 />}
+          </Button>
+        )}
+      </div>
+      <div className="files-transfer-subline">
+        {task.phase !== "interrupted" && (
+          <span>
+            {t("deleteProgress", {
+              deleted: progress.deleted,
+              discovered: progress.discovered,
+            })}
+          </span>
+        )}
+        <span className="truncate text-muted-foreground" title={progress.path}>
+          {task.hostName} · <bdi>{progress.path}</bdi>
+        </span>
+        {error && (
+          <span className="files-transfer-error" title={error}>
+            {error}
+          </span>
+        )}
+      </div>
+    </article>
+  );
+}
+
+type TransferItemProps = {
   task: Task;
   canResolve?: boolean;
   onAction: (action: string, folder?: TransferFolder) => void;
   onBatchOpenChange?: (id: string, open: boolean) => void;
-}) {
+};
+
+export function TransferItem(props: TransferItemProps) {
+  return props.task.deletion ? (
+    <DeleteItem {...props} />
+  ) : (
+    <TransferFileItem {...props} />
+  );
+}
+
+function TransferFileItem({
+  task,
+  canResolve = true,
+  onAction,
+  onBatchOpenChange,
+}: TransferItemProps) {
   const { t, i18n } = useTranslation("files");
   const phase = transferDisplayPhase(task);
   const timing = useTransferMetrics(task);
@@ -97,7 +185,7 @@ export function TransferItem({
   const error =
     task.error &&
     ![task.phase, "paused", "cancelled", "interrupted"].includes(task.error)
-      ? t(task.error, { nsSeparator: false, defaultValue: task.error })
+      ? formatUiError(task.error, t)
       : null;
   const scan = task.phase === "preparing" ? task.scan : null;
   const scanned = scan
@@ -192,6 +280,14 @@ export function TransferItem({
             {relay ? <ArrowRightLeft /> : upload ? <Upload /> : <Download />}
           </span>
         </div>
+        {task.agentName && (
+          <span
+            className="files-transfer-mode max-w-28 truncate"
+            title={task.agentName}
+          >
+            {task.agentName}
+          </span>
+        )}
         {relay && (
           <span className="files-transfer-mode">
             {t(

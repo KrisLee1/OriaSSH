@@ -1,5 +1,5 @@
 import { PageEmptyState } from "@/components/page-empty-state";
-import { formatNativeMessage } from "@/lib/native-message";
+import { formatUiError } from "@/lib/ui-message";
 import { FileDirectoryEmpty } from "./file-directory-empty";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
@@ -116,8 +116,8 @@ import { AuthenticationField } from "@/features/hosts/authentication-field";
 import {
   defaultLoginId,
   resolvedDefaultLogin,
-  resolvedLogin,
 } from "@/features/hosts/login-identities";
+import { fileAuthenticationHosts } from "./remote-auth";
 import { HostIcon } from "@/features/hosts/host-icon";
 import { useNativeFileDrop } from "@/hooks/use-native-file-drop";
 import * as bridge from "@/lib/bridge";
@@ -128,6 +128,7 @@ import {
   sorted,
   selection,
   size,
+  isFolderPickerSession,
   type Directory,
   type Entry,
   type Snapshot,
@@ -137,16 +138,6 @@ import {
 } from "./api";
 import "./files.css";
 import { connectedTransferSession, recoverTransfer, type FileSide } from "./recover-transfer";
-
-function fileAuthenticationHosts(session: Session, hosts: Host[]) {
-  return session.route.flatMap((id) => {
-    const host = hosts.find((candidate) => candidate.id === id);
-    const login = id === session.hostId
-      ? resolvedLogin(host, session.loginId ?? defaultLoginId(host))
-      : host;
-    return login ? [login] : [];
-  });
-}
 
 const Context = createContext<{ open: (host?: string) => void; count: number }>(
   { open: () => {}, count: 0 },
@@ -298,7 +289,7 @@ export function FileWorkspaceProvider({
         toast.add({
           type: "error",
           title: t("title"),
-          description: t(message, { defaultValue: formatNativeMessage(message) }),
+          description: formatUiError(message, t),
           timeout: 6000,
         });
     },
@@ -312,7 +303,7 @@ export function FileWorkspaceProvider({
       toast.add({
         type: "warning",
         title: t("title"),
-        description: t(warning, { defaultValue: warning }),
+        description: formatUiError(warning, t),
         timeout: 6000,
       });
     warningSeen.current = warning;
@@ -467,8 +458,12 @@ export function FileWorkspaceProvider({
   useEffect(() => {
     if (snapshot.tasks.some(active)) changeQueue(true);
   }, [snapshot.tasks.length]);
+  const finishedDeletes = useMemo(
+    () => snapshot.tasks.filter((task) => task.deletion && task.finished != null),
+    [snapshot.tasks],
+  );
   const completeCount = snapshot.tasks.filter(
-    (t) => t.phase === "completed" || t.phase === "partial",
+    (t) => !t.deletion && (t.phase === "completed" || t.phase === "partial"),
   ).length;
   useEffect(() => setRefresh((n) => n + 1), [completeCount]);
   const show = useCallback(
@@ -495,7 +490,7 @@ export function FileWorkspaceProvider({
         const login = resolvedDefaultLogin(selectedHost);
         const loginId = defaultLoginId(selectedHost);
         const existing = stateRef.current.sessions.find(
-          (s) => login &&
+          (s) => login && !isFolderPickerSession(s.id) &&
             s.hostId === id && s.phase === "connected" &&
             s.loginId === loginId && s.user === login.user,
         );
@@ -587,6 +582,12 @@ export function FileWorkspaceProvider({
   };
   const mutate = async () => {
     if (!action || busy) return;
+    if (action.kind === "delete" && action.remote) {
+      setAction(null);
+      changeQueue(true);
+      await perform(() => api.deleteRemote(action.ids || [action.id]));
+      return;
+    }
     setBusy(true);
     await perform(async () => {
       for (const id of action.ids || [action.id])
@@ -598,6 +599,10 @@ export function FileWorkspaceProvider({
   };
   const controlTask = async (task: Task, a: string, applyAll = false) => {
     const { id } = task;
+    if (task.deletion && a === "cancel") {
+      await api.cancelDelete(id);
+      return;
+    }
     if (a === "openTarget") {
       await api.openTarget(id);
       return;
@@ -748,6 +753,7 @@ export function FileWorkspaceProvider({
                 (!remote ? initialLocalDirectory : undefined)
               }
               refresh={refresh}
+              finishedDeletes={finishedDeletes}
               session={remote && ready ? session : null}
               title={
                 <FileEndpointTitle
@@ -883,7 +889,7 @@ export function FileWorkspaceProvider({
           <DialogTitle>{t("authentication")}</DialogTitle>
           {auth?.error && (
             <p className="inline-error" role="alert">
-              {t(auth.error)}
+              {formatUiError(auth.error, t)}
             </p>
           )}
           {auth && fileAuthenticationHosts(auth, data.hosts).map((h) => (
@@ -919,7 +925,7 @@ export function FileWorkspaceProvider({
       </Dialog>
       <Dialog
         open={!!action && action.kind !== "properties"}
-        onOpenChange={(v) => !busy && !v && setAction(null)}
+        onOpenChange={(v) => !v && !busy && setAction(null)}
       >
         <DialogContent>
           <DialogTitle>{t(action?.kind || "properties")}</DialogTitle>
@@ -1128,6 +1134,7 @@ type PaneProps = {
   session?: string | null;
   status?: Session;
   refresh: number;
+  finishedDeletes?: Task[];
   onDirectory: (d: Directory) => void;
   onPreview: (target: FileTarget) => void;
   onAction: (a: ModalAction) => void;
@@ -1221,6 +1228,24 @@ export function FilePane(p: PaneProps) {
       generation.current++;
     };
   }, [p.refresh, p.session, canRead, load]);
+  const seenDeletes = useRef(p.finishedDeletes);
+  useEffect(() => {
+    // Let an in-flight navigation choose the directory before refreshing its contents.
+    if (loading || seenDeletes.current === p.finishedDeletes) return;
+    const previous = new Set(seenDeletes.current?.map((task) => task.id));
+    seenDeletes.current = p.finishedDeletes;
+    if (!p.session || !dir) return;
+    for (const task of p.finishedDeletes || []) {
+      if (previous.has(task.id) || task.sessionId !== p.session) continue;
+      for (const root of task.sources) {
+        const parent = root.slice(0, root.lastIndexOf("/")) || "/";
+        if (dir.path === parent || dir.path === root || dir.path.startsWith(root + "/")) {
+          void load(task.phase === "completed" ? parent : dir.path, false);
+          return;
+        }
+      }
+    }
+  }, [p.finishedDeletes, p.session, dir, loading, load]);
   useEffect(() => {
     const el = viewport.current;
     if (!el) return;

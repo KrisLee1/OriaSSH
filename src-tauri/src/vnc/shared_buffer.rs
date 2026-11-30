@@ -59,5 +59,5 @@ pub(super) async fn deliver(
     result
         .await
         .map(Response::new)
-        .map_err(|_| "VNC session closed".into())
+        .map_err(|_| crate::native_message::plain("vncSessionClosed"))
 }

@@ -1,4 +1,7 @@
 {
+  "agentRequestsInput": "{{name}} attend votre saisie",
+  "agentDraft": "Commande proposée par l’agent",
+  "takeOverAgent": "Arrêter l’accès de {{name}}",
   "detachPane": "Faire glisser le volet ou cliquer pour le remettre dans la barre d’onglets",
   "savedCommands": "Commandes enregistrées",
   "saveCommand": "Enregistrer la commande",
@@ -52,11 +55,10 @@
   "reconnect": "Reconnecter",
   "loading": "Chargement du terminal…",
   "empty": "Ouvrez un terminal depuis un hôte SSH ou consultez les sorties ici.",
-  "connectHint": "Connexion uniquement sur demande. Chaque terminal utilise une connexion SSH indépendante.",
-  "closeHint": "Déconnecter cette session interactive ? Les processus distants peuvent continuer. Le service distant ne sera pas arrêté.",
   "trust": "Faire confiance à l’hôte",
   "trustHint": "Vérifiez l’empreinte avec l’administrateur du serveur.",
   "tools": "Outils du terminal",
+  "sudoPasswordHint": "Mot de passe",
   "input": "Saisie du terminal",
   "copy": "Copier",
   "paste": "Coller",
@@ -120,7 +122,10 @@
     "terminalRequired": "Choisissez le mode d’exécution correspondant.",
     "stillRunning": "Attendez la déconnexion.",
     "hostUsedByTerminal": "Cet hôte est utilisé par un terminal actif.",
-    "cleanup": "Échec du nettoyage de session."
+    "cleanup": "Échec du nettoyage de session.",
+    "invalid_panes": "La disposition des terminaux est invalide. Fermez un terminal et réessayez.",
+    "session_unavailable": "Session modifiée. Ouvrez-en une nouvelle.",
+    "unknown_session": "La session n’existe plus."
   },
   "phase": {
     "connecting": "Connexion",
@@ -146,5 +151,8 @@
   "resizeWidth": "Redimensionner la largeur du panneau (flèches Gauche/Droite)",
   "closeSearch": "Fermer la recherche",
   "remoteUnknownShort": "État distant inconnu",
-  "screenReaderOutputLimit": "La sortie du terminal est trop longue pour être lue. Accédez à la sortie pour poursuivre la lecture."
+  "screenReaderOutputLimit": "La sortie du terminal est trop longue pour être lue. Accédez à la sortie pour poursuivre la lecture.",
+  "delegateTerminal": "Passer la main à {{name}}",
+  "shareHistory": "Partager l’historique avec {{name}}",
+  "stopSharingHistory": "Arrêter le partage avec {{name}}"
 }

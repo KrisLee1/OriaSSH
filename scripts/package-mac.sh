@@ -166,6 +166,16 @@ if ! xattr -p com.apple.FinderInfo "$dmg_path" >/dev/null 2>&1 || \
   exit 1
 fi
 
+if ! $signed || [[ -n "${ORIASSH_INSTALLER_IDENTITY:-}" ]]; then
+  pkg_path="${dmg_path%.dmg}.pkg"
+  bash "$project_root/scripts/package-cli-mac.sh" "$app_path" "$pkg_path"
+  if $signed; then
+    notarize "$pkg_path" pkg
+    bash "$project_root/scripts/release/stapler.sh" staple "$pkg_path"
+    spctl --assess --type install "$pkg_path"
+  fi
+fi
+
 zip_path="${dmg_path%.dmg}.zip"
 temporary_zip="$work_dir/$(basename "$zip_path")"
 

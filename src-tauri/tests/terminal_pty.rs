@@ -13,6 +13,11 @@ use std::{
 use tokio::sync::mpsc;
 fn summary(id: &str) -> Session {
     Session {
+        input_finish: None,
+        desktop_input_turn: None,
+        history_reader: None,
+        agent_draft: None,
+        agent_name: None,
         local: false,
         rule_id: None,
         id: id.into(),

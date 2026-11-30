@@ -1,5 +1,7 @@
+import cliTemplate from "./cli-template.json"
+import cliContract from "./cli-contract.json"
 import { describe, expect, it } from "vitest"
-import { exportTheme } from "@oriatheme/core"
+import { exportTheme, oriaStandardContract } from "@oriatheme/core"
 import { oriaDefaultTheme } from "@oriatheme/presets"
 
 import {
@@ -28,6 +30,12 @@ describe("generateCustomThemeId", () => {
 
   it("keeps ids within the OriaTheme length limit", () => {
     expect(generateCustomThemeId("A".repeat(100), [])).toHaveLength(64)
+  })
+
+  it("ships the runtime's current template and complete token contract in the CLI", () => {
+    expect(cliContract).toEqual(oriaStandardContract.tokens)
+    expect(cliTemplate).toEqual(JSON.parse(exportTheme({...oriaDefaultTheme, id:"custom-theme", name:"Custom theme", kind:"custom"})))
+    expect(parseImportedTheme(JSON.stringify(cliTemplate)).ok).toBe(true)
   })
 
   it("validates an exported theme and rewrites its imported identity", () => {

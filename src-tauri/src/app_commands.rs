@@ -282,21 +282,92 @@ fn set_execution(
     Ok(())
 }
 
-#[tauri::command]
-pub async fn delete_service_profile(
-    state: tauri::State<'_, Arc<AppState>>,
-    app: tauri::AppHandle,
-    window: tauri::WebviewWindow,
-    id: String,
-    revision: String,
-) -> Result<Snapshot, String> {
-    local(&window)?;
-    let _launch = state.workers.lock().await;
-    state.allow_launch()?;
-    let result = delete_profile(&state, &id, &revision)?;
-    state.publish(&app);
-    Ok(result)
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnlinkedService {
+    pub id: String,
+    pub name: String,
+    pub revision: String,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceDeletionImpact {
+    pub forwards: Vec<Rule>,
+    pub unlinked_services: Vec<UnlinkedService>,
+}
+
+impl ServiceDeletionImpact {
+    pub(super) fn collect(c: &Config, hosts: &[Host], selected: &BTreeSet<&str>) -> Self {
+        let forwards: Vec<_> = c
+            .rules
+            .iter()
+            .filter(|r| {
+                r.kind == ForwardKind::L
+                    && c.services.iter().any(|s| {
+                        selected.contains(s.id.as_str())
+                            && (s.rule_ids.contains(&r.id)
+                                || hosts.iter().find(|h| h.id == r.host_id).is_some_and(|h| {
+                                    crate::service::linked_service_matches(&c.services, s, r, h)
+                                }))
+                    })
+            })
+            .cloned()
+            .collect();
+        let ids: BTreeSet<_> = forwards.iter().map(|r| &r.id).collect();
+        let unlinked_services = c
+            .services
+            .iter()
+            .filter(|s| {
+                !selected.contains(s.id.as_str()) && s.rule_ids.iter().any(|id| ids.contains(id))
+            })
+            .map(|s| UnlinkedService {
+                id: s.id.clone(),
+                name: s.name.clone(),
+                revision: s.revision.clone(),
+            })
+            .collect();
+        Self {
+            forwards,
+            unlinked_services,
+        }
+    }
+
+    // Stage the whole change in the caller's configuration copy before persisting.
+    pub(super) fn remove(
+        &self,
+        state: &AppState,
+        c: &mut Config,
+        selected: &BTreeSet<&str>,
+    ) -> Result<Vec<String>, String> {
+        let busy =
+            |id: &str| selected.contains(id) || self.unlinked_services.iter().any(|s| s.id == id);
+        if c.services
+            .iter()
+            .any(|s| busy(&s.id) && state.terminals.busy(&s.id))
+            || state
+                .commands
+                .list()
+                .iter()
+                .any(|r| busy(&r.service_id) && r.active())
+        {
+            return Err("serviceBusy".into());
+        }
+        let ids: BTreeSet<_> = self.forwards.iter().map(|r| r.id.clone()).collect();
+        c.services.retain(|s| !selected.contains(s.id.as_str()));
+        for service in c
+            .services
+            .iter_mut()
+            .filter(|s| s.rule_ids.iter().any(|id| ids.contains(id)))
+        {
+            service.rule_ids.retain(|id| !ids.contains(id));
+            service.revision = uuid::Uuid::new_v4().to_string();
+        }
+        c.rules.retain(|r| !ids.contains(&r.id));
+        Ok(ids.into_iter().collect())
+    }
+}
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ServiceRevision {
@@ -305,63 +376,94 @@ pub struct ServiceRevision {
 }
 
 #[tauri::command]
+pub fn preview_service_deletion(
+    state: tauri::State<Arc<AppState>>,
+    window: tauri::WebviewWindow,
+    services: Vec<ServiceRevision>,
+) -> Result<ServiceDeletionImpact, String> {
+    local(&window)?;
+    let c = state.config.lock().unwrap();
+    let ids = deletion_ids(&c, &services)?;
+    Ok(ServiceDeletionImpact::collect(
+        &c,
+        &state.configured_hosts(&c),
+        &ids,
+    ))
+}
+
+#[tauri::command]
+pub async fn delete_service_profile(
+    state: tauri::State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    id: String,
+    revision: String,
+    expected: Option<ServiceDeletionImpact>,
+) -> Result<Snapshot, String> {
+    delete_service_profiles(
+        state,
+        app,
+        window,
+        vec![ServiceRevision { id, revision }],
+        expected,
+    )
+    .await
+}
+
+#[tauri::command]
 pub async fn delete_service_profiles(
     state: tauri::State<'_, Arc<AppState>>,
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     services: Vec<ServiceRevision>,
+    expected: Option<ServiceDeletionImpact>,
 ) -> Result<Snapshot, String> {
     local(&window)?;
-    let _launch = state.workers.lock().await;
+    let mut workers = state.workers.lock().await;
     state.allow_launch()?;
-    let result = delete_profiles(&state, &services)?;
+    let removed = delete_profiles(&state, &services, expected.as_ref())?;
+    clear_deleted_sessions(&state, &mut workers, &removed).await;
     state.publish(&app);
-    Ok(result)
+    Ok(state.snapshot())
 }
-fn delete_profile(state: &AppState, id: &str, revision: &str) -> Result<Snapshot, String> {
-    delete_profiles(
-        state,
-        &[ServiceRevision {
-            id: id.into(),
-            revision: revision.into(),
-        }],
-    )
-}
-fn delete_profiles(state: &AppState, services: &[ServiceRevision]) -> Result<Snapshot, String> {
-    let ids: std::collections::HashSet<_> =
-        services.iter().map(|service| service.id.as_str()).collect();
-    if services.is_empty() || services.len() > 256 || ids.len() != services.len() {
+
+fn deletion_ids<'a>(
+    c: &Config,
+    services: &'a [ServiceRevision],
+) -> Result<BTreeSet<&'a str>, String> {
+    let ids: BTreeSet<_> = services.iter().map(|s| s.id.as_str()).collect();
+    if ids.is_empty() || ids.len() > 256 || ids.len() != services.len() {
         return Err("invalidService".into());
     }
-    if services
-        .iter()
-        .any(|service| state.terminals.busy(&service.id))
-        || state
-            .commands
-            .list()
-            .iter()
-            .any(|run| ids.contains(run.service_id.as_str()) && run.active())
-    {
-        return Err("serviceBusy".into());
-    }
-    let mut config = state.config.lock().unwrap();
     for service in services {
-        let saved = config
+        let saved = c
             .services
             .iter()
-            .find(|saved| saved.id == service.id)
+            .find(|s| s.id == service.id)
             .ok_or("serviceMissing")?;
         if saved.revision != service.revision {
             return Err("staleAction".into());
         }
     }
+    Ok(ids)
+}
+
+fn delete_profiles(
+    state: &AppState,
+    services: &[ServiceRevision],
+    expected: Option<&ServiceDeletionImpact>,
+) -> Result<Vec<String>, String> {
+    let mut config = state.config.lock().unwrap();
+    let ids = deletion_ids(&config, services)?;
+    let impact = ServiceDeletionImpact::collect(&config, &state.configured_hosts(&config), &ids);
+    if expected.map_or(!impact.forwards.is_empty(), |e| e != &impact) {
+        return Err("staleAction".into());
+    }
     let mut next = config.clone();
-    next.services
-        .retain(|service| !ids.contains(service.id.as_str()));
+    let removed = impact.remove(state, &mut next, &ids)?;
     state.persist(&next)?;
     *config = next;
-    drop(config);
-    Ok(state.snapshot())
+    Ok(removed)
 }
 
 #[tauri::command]
@@ -663,7 +765,7 @@ mod tests {
         let original = std::fs::read(&path).unwrap();
         targets[1].revision = "stale".into();
         assert_eq!(
-            delete_profiles(&state, &targets).err().unwrap(),
+            delete_profiles(&state, &targets, None).err().unwrap(),
             "staleAction"
         );
         assert_eq!(state.snapshot().services.len(), 2);
@@ -672,22 +774,81 @@ mod tests {
         let run: Run = serde_json::from_value(serde_json::json!({"id":"isolated-batch","requestId":"r","serviceId":targets[1].id,"actionId":"a","serviceRevision":targets[1].revision,"hostId":"h","hostName":"fixture","endpoint":"fixture","actionLabel":"fixture","phase":"running","submitted":true,"exitCode":null,"exitSignal":null,"error":null,"startedAt":1,"finishedAt":null,"fingerprint":null,"verificationEndpoint":null,"revision":1,"truncated":false})).unwrap();
         state.commands.register(run).unwrap();
         assert_eq!(
-            delete_profiles(&state, &targets).err().unwrap(),
+            delete_profiles(&state, &targets, None).err().unwrap(),
             "serviceBusy"
         );
         assert_eq!(state.snapshot().services.len(), 2);
         state.commands.finish("isolated-batch", "succeeded", None);
         std::fs::create_dir(path.with_extension("tmp")).unwrap();
-        assert!(delete_profiles(&state, &targets).is_err());
+        assert!(delete_profiles(&state, &targets, None).is_err());
         assert_eq!(state.snapshot().services.len(), 2);
         assert_eq!(std::fs::read(&path).unwrap(), original);
         std::fs::remove_dir(path.with_extension("tmp")).unwrap();
-        assert!(delete_profiles(&state, &targets)
-            .unwrap()
-            .services
-            .is_empty());
+        delete_profiles(&state, &targets, None).unwrap();
+        assert!(state.snapshot().services.is_empty());
         assert!(AppState::isolated(path).snapshot().services.is_empty());
     }
+    #[test]
+    fn desktop_deletes_the_reviewed_local_forwards_and_preserves_unrelated_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("connections.json");
+        let state = AppState::isolated(path.clone());
+        let saved = {
+            let mut config = state.config.lock().unwrap();
+            config.hosts.push(Host {
+                id: "h".into(),
+                name: "fixture".into(),
+                address: "127.0.0.1".into(),
+                ..Default::default()
+            });
+            let mut target = service("h");
+            target.id = "web".into();
+            target.revision = "v1".into();
+            let local = Rule {
+                host_id: "h".into(),
+                id: "local".into(),
+                name: "web forward".into(),
+                target_port: 8080,
+                target_host: "localhost".into(),
+                ..Default::default()
+            };
+            config.services.push(target);
+            config.rules.push(Rule {
+                id: "dynamic".into(),
+                kind: ForwardKind::D,
+                ..local.clone()
+            });
+            config.rules.push(local);
+            ServiceDeletionImpact::collect(&config, &config.hosts, &BTreeSet::from(["web"]))
+        };
+        let targets = [ServiceRevision {
+            id: "web".into(),
+            revision: "v1".into(),
+        }];
+        assert_eq!(saved.forwards.len(), 1);
+        assert_eq!(
+            delete_profiles(&state, &targets, None).unwrap_err(),
+            "staleAction"
+        );
+        state.config.lock().unwrap().rules[1].bind_port = 8181;
+        assert_eq!(
+            delete_profiles(&state, &targets, Some(&saved)).unwrap_err(),
+            "staleAction"
+        );
+        let current = {
+            let config = state.config.lock().unwrap();
+            ServiceDeletionImpact::collect(&config, &config.hosts, &BTreeSet::from(["web"]))
+        };
+        assert_eq!(
+            delete_profiles(&state, &targets, Some(&current)).unwrap(),
+            ["local"]
+        );
+        let saved = AppState::isolated(path).snapshot();
+        assert!(saved.services.is_empty());
+        assert_eq!(saved.rules.len(), 1);
+        assert_eq!(saved.rules[0].id, "dynamic");
+    }
+
     #[test]
     fn forward_and_service_binding_save_reload_and_failed_save_are_atomic() {
         let dir = tempfile::tempdir().unwrap();
@@ -950,11 +1111,27 @@ mod tests {
         let current = state.snapshot().services[0].clone();
         let file = std::fs::read(&path).unwrap();
         std::fs::create_dir(path.with_extension("tmp")).unwrap();
-        assert!(delete_profile(&state, &current.id, &current.revision).is_err());
+        assert!(delete_profiles(
+            &state,
+            &[ServiceRevision {
+                id: current.id.clone(),
+                revision: current.revision.clone()
+            }],
+            None
+        )
+        .is_err());
         assert_eq!(state.snapshot().services.len(), 1);
         assert_eq!(std::fs::read(&path).unwrap(), file);
         std::fs::remove_dir(path.with_extension("tmp")).unwrap();
-        delete_profile(&state, &current.id, &current.revision).unwrap();
+        delete_profiles(
+            &state,
+            &[ServiceRevision {
+                id: current.id.clone(),
+                revision: current.revision.clone(),
+            }],
+            None,
+        )
+        .unwrap();
         assert!(state.snapshot().services.is_empty());
         assert!(state.remove_host(&host, &[], &[]).is_ok());
     }

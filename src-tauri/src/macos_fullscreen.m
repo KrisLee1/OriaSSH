@@ -13,6 +13,13 @@ static char styleMaskSetterKey;
 @end
 
 @implementation OriaSSHFullscreenChrome
+- (void)showFromDock:(NSMenuItem *)sender {
+    NSWindow *window = sender.representedObject;
+    if (window.miniaturized) [window deminiaturize:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+    [window makeKeyAndOrderFront:nil];
+}
+
 - (void)didEnter:(NSNotification *)note {
     NSWindow *window = note.object;
     // AppKit finishes detaching the titlebar after the notification returns.
@@ -50,6 +57,27 @@ static char styleMaskSetterKey;
 }
 @end
 
+// Borderless work windows do not reliably appear in AppKit's automatic
+// Dock list. Build it when the Dock asks, so closed windows never linger.
+static NSMenu *workWindowDockMenu(__unused id delegate, __unused SEL selector, NSApplication *app) {
+    NSMenu *menu = [NSMenu new];
+    for (NSWindow *window in app.windows) {
+        OriaSSHFullscreenChrome *owner = objc_getAssociatedObject(window, &observerKey);
+        if (!owner || !(window.visible || window.miniaturized)) continue;
+        NSString *title = window.title;
+        NSString *suffix = @" · OriaSSH";
+        if ([title hasSuffix:suffix])
+            title = [title substringToIndex:title.length - suffix.length];
+        NSMenuItem *item = [menu addItemWithTitle:title
+                                          action:@selector(showFromDock:)
+                                   keyEquivalent:@""];
+        item.target = owner;
+        item.representedObject = window;
+        item.state = window == app.keyWindow ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+    return menu;
+}
+
 static void hideStandardTitlebar(NSWindow *window) {
     window.titleVisibility = NSWindowTitleHidden;
     window.titlebarAppearsTransparent = YES;
@@ -82,6 +110,12 @@ void oria_ssh_install_fullscreen_chrome(void *raw) {
         objc_setAssociatedObject(cls, &styleMaskSetterKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
+    // Tao owns the application delegate. Install only the optional Dock-menu
+    // method it leaves unimplemented, preserving the rest of its lifecycle.
+    if (NSApp.delegate && ![NSApp.delegate respondsToSelector:@selector(applicationDockMenu:)]) {
+        class_addMethod(object_getClass(NSApp.delegate), @selector(applicationDockMenu:),
+                        (IMP)workWindowDockMenu, "@@:@");
+    }
     OriaSSHFullscreenChrome *observer = [OriaSSHFullscreenChrome new];
     objc_setAssociatedObject(window, &observerKey, observer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;

@@ -31,6 +31,21 @@ const task: Task = {
   eta: null,
 };
 describe("transfer item information", () => {
+  it("shows item counts and scoped cancellation for a background deletion", () => {
+    const row = (phase: string, canCancel = true) => renderToStaticMarkup(
+      <TransferItem task={{ ...task, direction: "delete", phase,
+        deletion: { discovered: 42, deleted: 7, path: "/folder/file", canCancel },
+      }} onAction={() => {}} />,
+    );
+    const running = row("deleting");
+    expect(running).toContain("已删除 7 项，已发现 42 项");
+    expect(running).toContain("/folder/file");
+    expect(running).toContain('aria-label="取消"');
+    expect(running).not.toContain('aria-label="暂停"');
+    expect(row("deleting", false)).not.toContain('aria-label="取消"');
+    expect(row("interrupted")).toContain('aria-label="清除记录"');
+    expect(row("failed")).not.toContain('aria-label="继续"');
+  });
   it("keeps the folder badge steady during a child commit and identifies a standalone file commit", () => {
     const row = (changes: Partial<Task>) => renderToStaticMarkup(
       <TransferItem task={{ ...task, phase: "committing", ...changes }} onAction={() => {}} />,
@@ -303,7 +318,7 @@ describe("transfer item information", () => {
       />,
     );
     expect(html).toContain('data-slot="progress"');
-    expect(html).toContain("21 B/s");
+    expect(html).toContain("21 B/秒");
     expect(html).toContain("<dt>预计剩余</dt><dd>1小时 1分 1秒</dd>");
     expect(html).toContain("<dt>已用时间</dt><dd>1分 5秒</dd>");
     expect(html).toContain("lucide-pause");
@@ -316,6 +331,6 @@ describe("transfer item information", () => {
     </FileTransferDetailsContext.Provider>);
     expect(html).toContain("1天 1小时 1分 1秒");
     expect(html).toContain("59秒");
-    expect(html).toContain("0 B/s");
+    expect(html).toContain("0 B/秒");
   });
 });

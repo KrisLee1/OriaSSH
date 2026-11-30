@@ -37,7 +37,7 @@ function cachedMatches(
 }
 
 export function useShellMatches(
-  query: ShellQuery,
+  query: ShellQuery | undefined,
   cwd: string,
   kind: Kind | undefined,
   prefix: string,
@@ -55,7 +55,7 @@ export function useShellMatches(
     names: string[];
   }>();
   useEffect(() => {
-    if (!kind) return;
+    if (!kind || !query) return;
     let live = true;
     const timer = setTimeout(
       async () => {

@@ -3,6 +3,7 @@ use crate::model::Host;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 #[derive(Default, Clone, PartialEq, Eq)]
@@ -28,6 +29,74 @@ struct ParseState {
     entries: Vec<Entry>,
     aliases: BTreeSet<String>,
     warnings: Vec<String>,
+    dependencies: SourceDependencies,
+}
+
+#[derive(PartialEq, Eq)]
+struct FileStamp {
+    canonical: PathBuf,
+    modified: SystemTime,
+    len: u64,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+    #[cfg(windows)]
+    created: SystemTime,
+}
+
+fn file_stamp(path: &Path) -> std::io::Result<Option<FileStamp>> {
+    let metadata = match path.metadata() {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    Ok(Some(FileStamp {
+        canonical: path.canonicalize()?,
+        modified: metadata.modified()?,
+        len: metadata.len(),
+        #[cfg(unix)]
+        identity: (
+            metadata.dev(),
+            metadata.ino(),
+            metadata.ctime(),
+            metadata.ctime_nsec(),
+        ),
+        #[cfg(windows)]
+        created: metadata.created()?,
+    }))
+}
+
+#[derive(Default)]
+struct SourceDependencies {
+    files: BTreeMap<PathBuf, Option<FileStamp>>,
+    includes: BTreeMap<PathBuf, Vec<PathBuf>>,
+    retry: bool,
+}
+
+impl SourceDependencies {
+    fn record_file(&mut self, path: &Path) {
+        if !self.files.contains_key(path) {
+            match file_stamp(path) {
+                Ok(stamp) => {
+                    self.files.insert(path.into(), stamp);
+                }
+                Err(_) => self.retry = true,
+            }
+        }
+    }
+
+    fn unchanged(&self) -> bool {
+        !self.retry
+            && self
+                .files
+                .iter()
+                .all(|(path, wanted)| file_stamp(path).is_ok_and(|stamp| stamp == *wanted))
+            && self.includes.iter().all(|(pattern, wanted)| {
+                glob::glob(&pattern.to_string_lossy())
+                    .is_ok_and(|paths| paths.map(Result::ok).eq(wanted.iter().cloned().map(Some)))
+            })
+    }
 }
 
 fn words(line: &str) -> Result<Vec<String>, String> {
@@ -72,9 +141,11 @@ fn expand(path: &str, home: &Path) -> PathBuf {
     }
 }
 fn load(path: &Path, home: &Path, base: &Path, parsed: &mut ParseState, stack: &mut Vec<PathBuf>) {
+    parsed.dependencies.record_file(path);
     let canonical = match path.canonicalize() {
         Ok(p) => p,
         Err(e) => {
+            parsed.dependencies.retry = true;
             let message = crate::native_message::message(
                 "sshFileRead",
                 serde_json::json!({"file":path.display().to_string(),"error":e.to_string()}),
@@ -100,6 +171,7 @@ fn load(path: &Path, home: &Path, base: &Path, parsed: &mut ParseState, stack: &
     let text = match std::fs::read_to_string(&canonical) {
         Ok(t) => t,
         Err(e) => {
+            parsed.dependencies.retry = true;
             let message = crate::native_message::message(
                 "sshFileRead",
                 serde_json::json!({"file":path.display().to_string(),"error":e.to_string()}),
@@ -174,6 +246,7 @@ fn load(path: &Path, home: &Path, base: &Path, parsed: &mut ParseState, stack: &
                 let p = if p.is_absolute() { p } else { base.join(p) };
                 match glob::glob(&p.to_string_lossy()) {
                     Ok(paths) => {
+                        let mut matched = Vec::new();
                         for included in paths {
                             match included {
                                 Ok(p) => {
@@ -183,10 +256,15 @@ fn load(path: &Path, home: &Path, base: &Path, parsed: &mut ParseState, stack: &
                                         file: String::new(),
                                     });
                                     load(&p, home, base, parsed, stack);
+                                    matched.push(p);
                                 }
-                                Err(e) => parse_error(parsed, e.to_string()),
+                                Err(e) => {
+                                    parsed.dependencies.retry = true;
+                                    parse_error(parsed, e.to_string());
+                                }
                             }
                         }
+                        parsed.dependencies.includes.insert(p, matched);
                     }
                     Err(e) => parse_error(parsed, e.to_string()),
                 }
@@ -234,13 +312,19 @@ fn matches(patterns: &[String], alias: &str) -> bool {
     positive
 }
 pub fn discover_files(files: &[PathBuf], home: &Path) -> Discovery {
+    discover_tracked(files, home).0
+}
+
+fn discover_tracked(files: &[PathBuf], home: &Path) -> (Discovery, SourceDependencies) {
     let mut result = Discovery::default();
     let mut parsed = ParseState::default();
     for (index, path) in files.iter().enumerate() {
+        parsed.dependencies.record_file(path);
         match path.try_exists() {
             Ok(true) => {}
             Ok(false) => continue,
             Err(e) => {
+                parsed.dependencies.retry = true;
                 parsed.warnings.push(crate::native_message::message(
                     "sshFileRead",
                     serde_json::json!({"file":path.display().to_string(),"error":e.to_string()}),
@@ -430,6 +514,8 @@ pub fn discover_files(files: &[PathBuf], home: &Path) -> Discovery {
                     | "serveralivecountmax"
                     | "identityagent"
                     | "identitiesonly"
+                    | "forwardagent"
+                    | "forwardx11"
                     | "tag"
                     | "ciphers"
                     | "kexalgorithms"
@@ -448,6 +534,19 @@ pub fn discover_files(files: &[PathBuf], home: &Path) -> Discovery {
                     } // Source information only; never import listeners implicitly.
                     _ => diagnostics.push(crate::native_message::message("sshUnsupportedDirective", serde_json::json!({"arg0": (entry.file).to_string(),"arg1": (entry.key).to_string()}))),
                 }
+            }
+        }
+        // The client already leaves agent and X11 forwarding off. An explicit
+        // "no" therefore needs no action; an effective enabling option still blocks.
+        for key in ["forwardagent", "forwardx11"] {
+            if values
+                .get(key)
+                .is_some_and(|v| !v.eq_ignore_ascii_case("no"))
+            {
+                diagnostics.push(crate::native_message::message(
+                    "sshUnsupportedDirective",
+                    serde_json::json!({"arg0": field_sources[key], "arg1": key}),
+                ));
             }
         }
         diagnostics.sort();
@@ -613,55 +712,189 @@ pub fn discover_files(files: &[PathBuf], home: &Path) -> Discovery {
             ..Default::default()
         });
     }
-    result
+    (result, parsed.dependencies)
 }
 pub fn discover() -> Discovery {
     discover_with(&[])
 }
 pub fn discover_with(additional: &[String]) -> Discovery {
-    let home = dirs::home_dir().unwrap_or_default();
-    #[cfg(debug_assertions)]
-    if let Some(file) = std::env::var_os("ORIASSH_TEST_SSH_CONFIG")
-        .or_else(|| std::env::var_os("ORIATUNNEL_TEST_SSH_CONFIG"))
-    {
-        return discover_files(&[file.into()], &home);
-    }
-    let mut files = vec![home.join(".ssh/config")];
-    files.extend(additional.iter().map(|path| expand(path, &home)));
-    if cfg!(windows) {
-        if let Some(data) = std::env::var_os("ProgramData") {
-            files.push(PathBuf::from(data).join("ssh/ssh_config"))
+    SourceInputs::resolve(additional).discover().0
+}
+
+#[derive(PartialEq, Eq)]
+struct SourceInputs {
+    home: PathBuf,
+    files: Vec<PathBuf>,
+    additional: Vec<PathBuf>,
+    isolated: bool,
+}
+
+impl SourceInputs {
+    fn resolve(additional: &[String]) -> Self {
+        let home = dirs::home_dir().unwrap_or_default();
+        #[cfg(debug_assertions)]
+        if let Some(file) = std::env::var_os("ORIASSH_TEST_SSH_CONFIG")
+            .or_else(|| std::env::var_os("ORIATUNNEL_TEST_SSH_CONFIG"))
+        {
+            return Self {
+                home,
+                files: vec![file.into()],
+                additional: Vec::new(),
+                isolated: true,
+            };
         }
-    } else {
-        files.push("/etc/ssh/ssh_config".into())
-    }
-    let mut discovery = discover_files(&files, &home);
-    for path in additional {
-        let path = expand(path, &home);
-        if matches!(path.try_exists(), Ok(false)) {
-            discovery.diagnostics.push(crate::native_message::message(
-                "sshSourceMissing",
-                serde_json::json!({"arg0": (path.display()).to_string()}),
-            ));
+        let additional: Vec<_> = additional.iter().map(|path| expand(path, &home)).collect();
+        let mut files = vec![home.join(".ssh/config")];
+        files.extend(additional.iter().cloned());
+        if cfg!(windows) {
+            if let Some(data) = std::env::var_os("ProgramData") {
+                files.push(PathBuf::from(data).join("ssh/ssh_config"))
+            }
+        } else {
+            files.push("/etc/ssh/ssh_config".into())
+        }
+        Self {
+            home,
+            files,
+            additional,
+            isolated: false,
         }
     }
-    if !discovery.diagnostics.is_empty() {
-        for host in &mut discovery.hosts {
-            if !host
-                .diagnostics
-                .iter()
-                .any(|d| crate::native_message::key(d).as_deref() == Some("sshSourceBlocked"))
-            {
-                host.diagnostics
-                    .push(crate::native_message::plain("sshSourceBlocked"));
+
+    fn discover(&self) -> (Discovery, SourceDependencies) {
+        let (mut discovery, dependencies) = discover_tracked(&self.files, &self.home);
+        if self.isolated {
+            return (discovery, dependencies);
+        }
+        for path in &self.additional {
+            if matches!(path.try_exists(), Ok(false)) {
+                discovery.diagnostics.push(crate::native_message::message(
+                    "sshSourceMissing",
+                    serde_json::json!({"arg0": (path.display()).to_string()}),
+                ));
             }
         }
+        if !discovery.diagnostics.is_empty() {
+            for host in &mut discovery.hosts {
+                if !host
+                    .diagnostics
+                    .iter()
+                    .any(|d| crate::native_message::key(d).as_deref() == Some("sshSourceBlocked"))
+                {
+                    host.diagnostics
+                        .push(crate::native_message::plain("sshSourceBlocked"));
+                }
+            }
+        }
+        (discovery, dependencies)
     }
-    discovery
+}
+
+#[derive(Default)]
+pub(crate) struct SourceScan {
+    previous: Option<(SourceInputs, SourceDependencies)>,
+}
+
+impl SourceScan {
+    pub(crate) fn refresh(&mut self, additional: &[String], force: bool) -> Option<Discovery> {
+        self.refresh_inputs(SourceInputs::resolve(additional), force)
+    }
+
+    fn refresh_inputs(&mut self, inputs: SourceInputs, force: bool) -> Option<Discovery> {
+        if !force
+            && self
+                .previous
+                .as_ref()
+                .is_some_and(|(before, dependencies)| *before == inputs && dependencies.unchanged())
+        {
+            return None;
+        }
+        let (discovery, dependencies) = inputs.discover();
+        self.previous = Some((inputs, dependencies));
+        Some(discovery)
+    }
+
+    pub(crate) fn invalidate(&mut self) {
+        self.previous = None;
+    }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_scan_skips_unchanged_files_and_tracks_nested_globs() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
+        let root = home.join("config");
+        let extra = home.join("extra");
+        let ssh = home.join(".ssh");
+        let included = ssh.join("hosts");
+        std::fs::create_dir_all(&included).unwrap();
+        std::fs::write(&root, "Include includes\n").unwrap();
+        std::fs::write(ssh.join("includes"), "Include hosts/*.conf\n").unwrap();
+        let inputs = || SourceInputs {
+            home: home.clone(),
+            files: vec![root.clone(), extra.clone()],
+            additional: vec![],
+            isolated: false,
+        };
+        let mut scan = SourceScan::default();
+        assert!(scan
+            .refresh_inputs(inputs(), false)
+            .unwrap()
+            .hosts
+            .is_empty());
+        assert!(scan.refresh_inputs(inputs(), false).is_none());
+        let first = included.join("one.conf");
+        std::fs::write(&first, "Host one\n HostName old.invalid\n").unwrap();
+        assert_eq!(
+            scan.refresh_inputs(inputs(), false).unwrap().hosts[0].address,
+            "old.invalid"
+        );
+        std::fs::write(&first, "Host one\n HostName new.invalid\n").unwrap();
+        assert_eq!(
+            scan.refresh_inputs(inputs(), false).unwrap().hosts[0].address,
+            "new.invalid"
+        );
+        std::fs::rename(first, included.join("one.disabled")).unwrap();
+        assert!(scan
+            .refresh_inputs(inputs(), false)
+            .unwrap()
+            .hosts
+            .is_empty());
+        std::fs::write(&extra, "Host extra\n").unwrap();
+        assert_eq!(
+            scan.refresh_inputs(inputs(), false).unwrap().hosts[0].name,
+            "extra"
+        );
+        assert!(scan.refresh_inputs(inputs(), false).is_none());
+        assert!(scan.refresh_inputs(inputs(), true).is_some());
+    }
+    #[test]
+    fn disabled_agent_and_x11_forwarding_follow_the_first_matching_setting() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("config");
+        std::fs::write(&file, "\u{feff}Host desktop\r\n ForwardAgent No\r\n ForwardX11 no\r\nHost interactive\r\n HostName example.invalid\r\nHost *\r\n ForwardAgent yes\r\n ForwardX11 yes\r\n").unwrap();
+        let found = discover_files(&[file], home.path());
+        let desktop = found.hosts.iter().find(|h| h.name == "desktop").unwrap();
+        assert!(desktop.diagnostics.is_empty(), "{:?}", desktop.diagnostics);
+        let interactive = found
+            .hosts
+            .iter()
+            .find(|h| h.name == "interactive")
+            .unwrap();
+        assert_eq!(interactive.diagnostics.len(), 2);
+        assert!(interactive
+            .diagnostics
+            .iter()
+            .any(|d| d.contains("config:7") && d.contains("forwardagent")));
+        assert!(interactive
+            .diagnostics
+            .iter()
+            .any(|d| d.contains("config:8") && d.contains("forwardx11")));
+    }
+
     #[test]
     fn utf8_bom_crlf_and_quoted_windows_paths_preserve_host_and_source_lines() {
         let directory = tempfile::tempdir().unwrap();

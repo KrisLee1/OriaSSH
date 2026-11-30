@@ -1,0 +1,2064 @@
+[
+  {
+    "id": "tomcat",
+    "category": "web",
+    "name": "Tomcat",
+    "resource": "tomcat",
+    "manager": "direct",
+    "color": "#e8b45f",
+    "icon": "apachetomcat",
+    "source": "https://github.com/apache/tomcat/blob/main/bin/catalina.sh",
+    "direct": {
+      "actions": [
+        {
+          "id": "start",
+          "kind": "start",
+          "label": "start",
+          "mode": "terminal",
+          "timeoutSecs": 0,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "catalina.sh",
+            "arguments": [
+              {"name": "", "value": "run"}
+            ]
+          }
+        },
+        {
+          "id": "stop",
+          "kind": "stop",
+          "label": "stop",
+          "mode": "command",
+          "timeoutSecs": 60,
+          "successCodes": [0],
+          "confirm": true,
+          "invocation": {
+            "executable": "catalina.sh",
+            "arguments": [
+              {"name": "", "value": "stop"}
+            ]
+          }
+        },
+        {
+          "id": "custom",
+          "kind": "custom",
+          "label": "checkConfig",
+          "mode": "command",
+          "timeoutSecs": 60,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "catalina.sh",
+            "arguments": [
+              {"name": "", "value": "configtest"}
+            ]
+          }
+        }
+      ],
+      "control": {
+        "statusProbe": null,
+        "healthProbe": null,
+        "startActionId": null,
+        "checkAfterActions": false,
+        "ttlSecs": 60
+      }
+    }
+  },
+  {
+    "id": "nginx",
+    "category": "web",
+    "name": "nginx",
+    "resource": "nginx",
+    "manager": "direct",
+    "color": "#67ad98",
+    "icon": "nginx",
+    "source": "https://nginx.org/en/docs/switches.html",
+    "direct": {
+      "actions": [
+        {
+          "id": "start",
+          "kind": "start",
+          "label": "start",
+          "mode": "command",
+          "timeoutSecs": 60,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "nginx",
+            "arguments": []
+          }
+        },
+        {
+          "id": "stop",
+          "kind": "stop",
+          "label": "stop",
+          "mode": "command",
+          "timeoutSecs": 60,
+          "successCodes": [0],
+          "confirm": true,
+          "invocation": {
+            "executable": "nginx",
+            "arguments": [
+              {"name": "-s", "value": "quit"}
+            ]
+          }
+        },
+        {
+          "id": "custom",
+          "kind": "custom",
+          "label": "reload",
+          "mode": "command",
+          "timeoutSecs": 60,
+          "successCodes": [0],
+          "confirm": true,
+          "invocation": {
+            "executable": "nginx",
+            "arguments": [
+              {"name": "-s", "value": "reload"}
+            ]
+          }
+        },
+        {
+          "id": "checkConfig",
+          "kind": "custom",
+          "label": "checkConfig",
+          "mode": "command",
+          "timeoutSecs": 60,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "nginx",
+            "arguments": [
+              {"name": "-t", "value": null}
+            ]
+          }
+        }
+      ],
+      "control": {
+        "statusProbe": null,
+        "healthProbe": null,
+        "startActionId": "start",
+        "checkAfterActions": false,
+        "ttlSecs": 60
+      }
+    }
+  },
+  {
+    "id": "dockerEngine",
+    "category": "containers",
+    "name": "Docker Engine",
+    "resource": "docker",
+    "manager": "direct",
+    "color": "#5b9fe6",
+    "icon": "docker",
+    "source": "https://docs.docker.com/engine/daemon/start/",
+    "direct": {
+      "actions": [
+        {
+          "id": "start",
+          "kind": "start",
+          "label": "start",
+          "mode": "terminal",
+          "timeoutSecs": 0,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "dockerd",
+            "arguments": []
+          }
+        },
+        {
+          "id": "status",
+          "kind": "status",
+          "label": "status",
+          "mode": "command",
+          "timeoutSecs": 15,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "docker",
+            "arguments": [
+              {"name": "", "value": "info"}
+            ]
+          }
+        }
+      ],
+      "control": {
+        "statusProbe": null,
+        "healthProbe": null,
+        "startActionId": null,
+        "checkAfterActions": false,
+        "ttlSecs": 60
+      }
+    }
+  },
+  {
+    "id": "dockerContainer",
+    "nameKey": "templates.docker",
+    "category": "containers",
+    "name": "Docker container",
+    "resource": "my-container",
+    "manager": "direct",
+    "color": "#5b9fe6",
+    "icon": "docker",
+    "source": "https://docs.docker.com/reference/cli/docker/container/",
+    "direct": {
+      "actions": [
+        {
+          "id": "start",
+          "kind": "start",
+          "label": "start",
+          "mode": "command",
+          "timeoutSecs": 60,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "docker",
+            "arguments": [
+              {"name": "", "value": "start"},
+              {"name": "", "value": "my-container"}
+            ]
+          }
+        },
+        {
+          "id": "stop",
+          "kind": "stop",
+          "label": "stop",
+          "mode": "command",
+          "timeoutSecs": 60,
+          "successCodes": [0],
+          "confirm": true,
+          "invocation": {
+            "executable": "docker",
+            "arguments": [
+              {"name": "", "value": "stop"},
+              {"name": "", "value": "my-container"}
+            ]
+          }
+        },
+        {
+          "id": "restart",
+          "kind": "restart",
+          "label": "restart",
+          "mode": "command",
+          "timeoutSecs": 60,
+          "successCodes": [0],
+          "confirm": true,
+          "invocation": {
+            "executable": "docker",
+            "arguments": [
+              {"name": "", "value": "restart"},
+              {"name": "", "value": "my-container"}
+            ]
+          }
+        },
+        {
+          "id": "status",
+          "kind": "status",
+          "label": "status",
+          "mode": "command",
+          "timeoutSecs": 15,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "docker",
+            "arguments": [
+              {"name": "", "value": "inspect"},
+              {"name": "--format", "value": "{{.State.Status}}"},
+              {"name": "", "value": "my-container"}
+            ]
+          }
+        },
+        {
+          "id": "logs",
+          "kind": "logs",
+          "label": "logs",
+          "mode": "command",
+          "timeoutSecs": 60,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "docker",
+            "arguments": [
+              {"name": "", "value": "logs"},
+              {"name": "--tail", "value": "100"},
+              {"name": "", "value": "my-container"}
+            ]
+          }
+        }
+      ],
+      "control": {
+        "statusProbe": null,
+        "healthProbe": null,
+        "startActionId": "start",
+        "checkAfterActions": false,
+        "ttlSecs": 60
+      }
+    }
+  },
+  {
+    "id": "jupyter",
+    "port": 8888,
+    "category": "development",
+    "name": "JupyterLab",
+    "resource": "oria-jupyter",
+    "manager": "direct",
+    "color": "#e8b45f",
+    "icon": "jupyter",
+    "source": "https://jupyterlab.readthedocs.io/en/stable/getting_started/starting.html",
+    "direct": {
+      "actions": [
+        {
+          "id": "start",
+          "kind": "start",
+          "label": "start",
+          "servicePortVariable": true,
+          "mode": "terminal",
+          "timeoutSecs": 0,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "jupyter",
+            "arguments": [
+              {"name": "", "value": "lab"},
+              {"name": "--no-browser", "value": null},
+              {"name": "--ip", "value": "127.0.0.1"},
+              {"name": "--port", "value": "{{service.port}}"}
+            ]
+          }
+        },
+        {
+          "id": "stop",
+          "kind": "stop",
+          "label": "stop",
+          "servicePortVariable": true,
+          "mode": "command",
+          "timeoutSecs": 60,
+          "successCodes": [0],
+          "confirm": true,
+          "invocation": {
+            "executable": "jupyter",
+            "arguments": [
+              {"name": "", "value": "server"},
+              {"name": "", "value": "stop"},
+              {"name": "", "value": "{{service.port}}"}
+            ]
+          }
+        },
+        {
+          "id": "status",
+          "kind": "status",
+          "label": "status",
+          "mode": "command",
+          "timeoutSecs": 15,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "jupyter",
+            "arguments": [
+              {"name": "", "value": "server"},
+              {"name": "", "value": "list"}
+            ]
+          }
+        }
+      ],
+      "control": {
+        "statusProbe": null,
+        "healthProbe": null,
+        "startActionId": null,
+        "checkAfterActions": false,
+        "ttlSecs": 60
+      }
+    }
+  },
+  {
+    "id": "vnc",
+    "category": "desktop",
+    "name": "VNC · TigerVNC",
+    "resource": "oria-vnc",
+    "manager": "direct",
+    "color": "#a58adf",
+    "icon": "remote-desktop",
+    "source": "https://manpages.debian.org/unstable/tigervnc-standalone-server/tigervncserver.1.en.html",
+    "port": 5901,
+    "direct": {
+      "actions": [
+        {
+          "id": "start",
+          "kind": "start",
+          "label": "start",
+          "mode": "command",
+          "timeoutSecs": 60,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "vncserver",
+            "arguments": [
+              {"name": "", "value": ":1"},
+              {"name": "-localhost", "value": "yes"}
+            ]
+          }
+        },
+        {
+          "id": "stop",
+          "kind": "stop",
+          "label": "stop",
+          "mode": "command",
+          "timeoutSecs": 60,
+          "successCodes": [0],
+          "confirm": true,
+          "invocation": {
+            "executable": "vncserver",
+            "arguments": [
+              {"name": "-kill", "value": ":1"}
+            ]
+          }
+        },
+        {
+          "id": "restart",
+          "kind": "restart",
+          "label": "restart",
+          "mode": "command",
+          "timeoutSecs": 60,
+          "successCodes": [0],
+          "confirm": true,
+          "command": "vncserver -kill :1 && vncserver :1 -localhost yes"
+        },
+        {
+          "id": "status",
+          "kind": "status",
+          "label": "status",
+          "mode": "command",
+          "timeoutSecs": 15,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "vncserver",
+            "arguments": [
+              {"name": "-list", "value": null}
+            ]
+          }
+        }
+      ],
+      "control": {
+        "statusProbe": {
+          "actionId": "status",
+          "mode": "vncSessions",
+          "runningCodes": [],
+          "stoppedCodes": [],
+          "failedCodes": []
+        },
+        "healthProbe": null,
+        "startActionId": "start",
+        "checkAfterActions": true,
+        "ttlSecs": 60
+      }
+    }
+  },
+  {
+    "id": "gitea",
+    "port": 3000,
+    "category": "development",
+    "name": "Gitea",
+    "resource": "oria-gitea",
+    "manager": "direct",
+    "color": "#67ad98",
+    "icon": "gitea",
+    "source": "https://docs.gitea.com/administration/command-line",
+    "direct": {
+      "actions": [
+        {
+          "id": "start",
+          "kind": "start",
+          "label": "start",
+          "servicePortVariable": true,
+          "mode": "terminal",
+          "timeoutSecs": 0,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "gitea",
+            "arguments": [
+              {"name": "", "value": "web"},
+              {"name": "--port", "value": "{{service.port}}"}
+            ]
+          }
+        }
+      ],
+      "control": {
+        "statusProbe": null,
+        "healthProbe": null,
+        "startActionId": null,
+        "checkAfterActions": false,
+        "ttlSecs": 60
+      }
+    }
+  },
+  {
+    "id": "dsh",
+    "port": 3080,
+    "category": "inference",
+    "name": "DeepSeek Harness",
+    "resource": "oria-dsh",
+    "manager": "direct",
+    "color": "#5b9fe6",
+    "icon": "dsh",
+    "source": "https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/cli-help.md",
+    "direct": {
+      "actions": [
+        {
+          "id": "start",
+          "kind": "start",
+          "label": "start",
+          "servicePortVariable": true,
+          "mode": "terminal",
+          "timeoutSecs": 0,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "dsh",
+            "arguments": [
+              {"name": "--profile", "value": "web"},
+              {"name": "--host", "value": "127.0.0.1"},
+              {"name": "--port", "value": "{{service.port}}"}
+            ]
+          }
+        }
+      ],
+      "control": {
+        "statusProbe": null,
+        "healthProbe": null,
+        "startActionId": null,
+        "checkAfterActions": false,
+        "ttlSecs": 60
+      }
+    }
+  },
+  {
+    "id": "ollama",
+    "category": "inference",
+    "name": "Ollama",
+    "resource": "oria-ollama",
+    "manager": "direct",
+    "color": "#9ba6b5",
+    "icon": "ollama",
+    "source": "https://docs.ollama.com/cli",
+    "direct": {
+      "actions": [
+        {
+          "id": "start",
+          "kind": "start",
+          "label": "start",
+          "mode": "terminal",
+          "timeoutSecs": 0,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "ollama",
+            "arguments": [
+              {"name": "", "value": "serve"}
+            ]
+          }
+        },
+        {
+          "id": "status",
+          "kind": "status",
+          "label": "status",
+          "mode": "command",
+          "timeoutSecs": 15,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "ollama",
+            "arguments": [
+              {"name": "", "value": "list"}
+            ]
+          }
+        }
+      ],
+      "control": {
+        "statusProbe": null,
+        "healthProbe": null,
+        "startActionId": null,
+        "checkAfterActions": false,
+        "ttlSecs": 60
+      }
+    }
+  },
+  {
+    "id": "llamacpp",
+    "port": 8080,
+    "category": "inference",
+    "name": "llama.cpp",
+    "resource": "oria-llamacpp",
+    "manager": "direct",
+    "color": "#a58adf",
+    "icon": "cpu",
+    "source": "https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md",
+    "direct": {
+      "actions": [
+        {
+          "id": "start",
+          "kind": "start",
+          "label": "start",
+          "servicePortVariable": true,
+          "mode": "terminal",
+          "timeoutSecs": 0,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "llama-server",
+            "arguments": [
+              {"name": "--model", "value": "/path/to/model.gguf"},
+              {"name": "--host", "value": "127.0.0.1"},
+              {"name": "--port", "value": "{{service.port}}"}
+            ]
+          }
+        }
+      ],
+      "control": {
+        "statusProbe": null,
+        "healthProbe": null,
+        "startActionId": null,
+        "checkAfterActions": false,
+        "ttlSecs": 60
+      }
+    }
+  },
+  {
+    "id": "vllm",
+    "port": 8000,
+    "category": "inference",
+    "name": "vLLM",
+    "resource": "oria-vllm",
+    "manager": "direct",
+    "color": "#58b9c8",
+    "icon": "brain",
+    "source": "https://docs.vllm.ai/en/latest/cli/serve/",
+    "direct": {
+      "actions": [
+        {
+          "id": "start",
+          "kind": "start",
+          "label": "start",
+          "servicePortVariable": true,
+          "mode": "terminal",
+          "timeoutSecs": 0,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "vllm",
+            "arguments": [
+              {"name": "", "value": "serve"},
+              {"name": "", "value": "Qwen/Qwen3-0.6B"},
+              {"name": "--host", "value": "127.0.0.1"},
+              {"name": "--port", "value": "{{service.port}}"}
+            ]
+          }
+        }
+      ],
+      "control": {
+        "statusProbe": null,
+        "healthProbe": null,
+        "startActionId": null,
+        "checkAfterActions": false,
+        "ttlSecs": 60
+      }
+    }
+  },
+  {
+    "id": "sglang",
+    "port": 30000,
+    "category": "inference",
+    "name": "SGLang",
+    "resource": "oria-sglang",
+    "manager": "direct",
+    "color": "#df7f78",
+    "icon": "brain",
+    "source": "https://github.com/sgl-project/sglang/blob/main/docs/docs/get-started/quickstart.mdx",
+    "direct": {
+      "actions": [
+        {
+          "id": "start",
+          "kind": "start",
+          "label": "start",
+          "servicePortVariable": true,
+          "mode": "terminal",
+          "timeoutSecs": 0,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "sglang",
+            "arguments": [
+              {"name": "", "value": "serve"},
+              {"name": "", "value": "Qwen/Qwen3-0.6B"},
+              {"name": "--host", "value": "127.0.0.1"},
+              {"name": "--port", "value": "{{service.port}}"}
+            ]
+          }
+        }
+      ],
+      "control": {
+        "statusProbe": null,
+        "healthProbe": null,
+        "startActionId": null,
+        "checkAfterActions": false,
+        "ttlSecs": 60
+      }
+    }
+  },
+  {
+    "id": "xinference",
+    "port": 9997,
+    "category": "inference",
+    "name": "Xinference",
+    "resource": "oria-xinference",
+    "manager": "direct",
+    "color": "#67ad98",
+    "icon": "brain",
+    "source": "https://inference.readthedocs.io/en/stable/getting_started/using_xinference.html",
+    "direct": {
+      "actions": [
+        {
+          "id": "start",
+          "kind": "start",
+          "label": "start",
+          "servicePortVariable": true,
+          "mode": "terminal",
+          "timeoutSecs": 0,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "xinference-local",
+            "arguments": [
+              {"name": "--host", "value": "127.0.0.1"},
+              {"name": "--port", "value": "{{service.port}}"}
+            ]
+          }
+        }
+      ],
+      "control": {
+        "statusProbe": null,
+        "healthProbe": null,
+        "startActionId": null,
+        "checkAfterActions": false,
+        "ttlSecs": 60
+      }
+    }
+  },
+  {
+    "id": "lmdeploy",
+    "port": 23333,
+    "category": "inference",
+    "name": "LMDeploy",
+    "resource": "oria-lmdeploy",
+    "manager": "direct",
+    "color": "#e8b45f",
+    "icon": "brain",
+    "source": "https://lmdeploy.readthedocs.io/en/latest/llm/api_server.html",
+    "direct": {
+      "actions": [
+        {
+          "id": "start",
+          "kind": "start",
+          "label": "start",
+          "servicePortVariable": true,
+          "mode": "terminal",
+          "timeoutSecs": 0,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "lmdeploy",
+            "arguments": [
+              {"name": "", "value": "serve"},
+              {"name": "", "value": "api_server"},
+              {"name": "", "value": "internlm/internlm2_5-7b-chat"},
+              {"name": "--server-name", "value": "127.0.0.1"},
+              {"name": "--server-port", "value": "{{service.port}}"}
+            ]
+          }
+        }
+      ],
+      "control": {
+        "statusProbe": null,
+        "healthProbe": null,
+        "startActionId": null,
+        "checkAfterActions": false,
+        "ttlSecs": 60
+      }
+    }
+  },
+  {
+    "id": "tgi",
+    "port": 8080,
+    "category": "inference",
+    "name": "Hugging Face TGI",
+    "resource": "oria-tgi",
+    "manager": "direct",
+    "color": "#e8b45f",
+    "icon": "huggingface",
+    "source": "https://huggingface.co/docs/text-generation-inference/en/basic_tutorials/launcher",
+    "direct": {
+      "actions": [
+        {
+          "id": "start",
+          "kind": "start",
+          "label": "start",
+          "servicePortVariable": true,
+          "mode": "terminal",
+          "timeoutSecs": 0,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "text-generation-launcher",
+            "arguments": [
+              {"name": "--model-id", "value": "Qwen/Qwen2.5-0.5B-Instruct"},
+              {"name": "--hostname", "value": "127.0.0.1"},
+              {"name": "--port", "value": "{{service.port}}"}
+            ]
+          }
+        }
+      ],
+      "control": {
+        "statusProbe": null,
+        "healthProbe": null,
+        "startActionId": null,
+        "checkAfterActions": false,
+        "ttlSecs": 60
+      }
+    }
+  },
+  {
+    "id": "tensorrt",
+    "port": 8000,
+    "category": "inference",
+    "name": "TensorRT-LLM",
+    "resource": "oria-tensorrt",
+    "manager": "direct",
+    "color": "#67ad98",
+    "icon": "nvidia",
+    "source": "https://nvidia.github.io/TensorRT-LLM/commands/trtllm-serve.html",
+    "direct": {
+      "actions": [
+        {
+          "id": "start",
+          "kind": "start",
+          "label": "start",
+          "servicePortVariable": true,
+          "mode": "terminal",
+          "timeoutSecs": 0,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "trtllm-serve",
+            "arguments": [
+              {"name": "", "value": "/path/to/model"},
+              {"name": "--host", "value": "127.0.0.1"},
+              {"name": "--port", "value": "{{service.port}}"}
+            ]
+          }
+        }
+      ],
+      "control": {
+        "statusProbe": null,
+        "healthProbe": null,
+        "startActionId": null,
+        "checkAfterActions": false,
+        "ttlSecs": 60
+      }
+    }
+  },
+  {
+    "id": "litellm",
+    "port": 4000,
+    "category": "inference",
+    "name": "LiteLLM",
+    "resource": "oria-litellm",
+    "manager": "direct",
+    "color": "#a58adf",
+    "icon": "network",
+    "source": "https://docs.litellm.ai/docs/proxy/quick_start",
+    "direct": {
+      "actions": [
+        {
+          "id": "start",
+          "kind": "start",
+          "label": "start",
+          "servicePortVariable": true,
+          "mode": "terminal",
+          "timeoutSecs": 0,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "litellm",
+            "arguments": [
+              {"name": "--model", "value": "ollama/llama3.2"},
+              {"name": "--host", "value": "127.0.0.1"},
+              {"name": "--port", "value": "{{service.port}}"}
+            ]
+          }
+        }
+      ],
+      "control": {
+        "statusProbe": null,
+        "healthProbe": null,
+        "startActionId": null,
+        "checkAfterActions": false,
+        "ttlSecs": 60
+      }
+    }
+  },
+  {
+    "id": "postgresql",
+    "category": "databases",
+    "name": "PostgreSQL",
+    "resource": "postgresql",
+    "manager": "direct",
+    "color": "#5b9fe6",
+    "icon": "postgresql",
+    "source": "https://www.postgresql.org/docs/current/app-pg-ctl.html",
+    "direct": {
+      "actions": [
+        {
+          "id": "start",
+          "kind": "start",
+          "label": "start",
+          "mode": "command",
+          "timeoutSecs": 60,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "pg_ctl",
+            "arguments": [
+              {"name": "-D", "value": "/path/to/data"},
+              {"name": "-l", "value": "/path/to/postgresql.log"},
+              {"name": "", "value": "start"}
+            ]
+          }
+        },
+        {
+          "id": "stop",
+          "kind": "stop",
+          "label": "stop",
+          "mode": "command",
+          "timeoutSecs": 60,
+          "successCodes": [0],
+          "confirm": true,
+          "invocation": {
+            "executable": "pg_ctl",
+            "arguments": [
+              {"name": "-D", "value": "/path/to/data"},
+              {"name": "-m", "value": "fast"},
+              {"name": "", "value": "stop"}
+            ]
+          }
+        },
+        {
+          "id": "restart",
+          "kind": "restart",
+          "label": "restart",
+          "mode": "command",
+          "timeoutSecs": 60,
+          "successCodes": [0],
+          "confirm": true,
+          "invocation": {
+            "executable": "pg_ctl",
+            "arguments": [
+              {"name": "-D", "value": "/path/to/data"},
+              {"name": "-m", "value": "fast"},
+              {"name": "", "value": "restart"}
+            ]
+          }
+        },
+        {
+          "id": "status",
+          "kind": "status",
+          "label": "status",
+          "mode": "command",
+          "timeoutSecs": 15,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "pg_ctl",
+            "arguments": [
+              {"name": "-D", "value": "/path/to/data"},
+              {"name": "", "value": "status"}
+            ]
+          }
+        },
+        {
+          "id": "logs",
+          "kind": "logs",
+          "label": "logs",
+          "mode": "command",
+          "timeoutSecs": 60,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "tail",
+            "arguments": [
+              {"name": "-n", "value": "100"},
+              {"name": "", "value": "/path/to/postgresql.log"}
+            ]
+          }
+        }
+      ],
+      "control": {
+        "statusProbe": null,
+        "healthProbe": null,
+        "startActionId": "start",
+        "checkAfterActions": false,
+        "ttlSecs": 60
+      }
+    }
+  },
+  {
+    "id": "mysql",
+    "category": "databases",
+    "name": "MySQL",
+    "resource": "mysql",
+    "manager": "direct",
+    "color": "#5b9fe6",
+    "icon": "mysql",
+    "source": "https://dev.mysql.com/doc/refman/8.4/en/mysqladmin.html",
+    "direct": {
+      "actions": [
+        {
+          "id": "start",
+          "kind": "start",
+          "label": "start",
+          "mode": "terminal",
+          "timeoutSecs": 0,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "mysqld",
+            "arguments": []
+          }
+        },
+        {
+          "id": "stop",
+          "kind": "stop",
+          "label": "stop",
+          "mode": "command",
+          "timeoutSecs": 60,
+          "successCodes": [0],
+          "confirm": true,
+          "invocation": {
+            "executable": "mysqladmin",
+            "arguments": [
+              {"name": "", "value": "shutdown"}
+            ]
+          }
+        },
+        {
+          "id": "status",
+          "kind": "status",
+          "label": "status",
+          "mode": "command",
+          "timeoutSecs": 15,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "mysqladmin",
+            "arguments": [
+              {"name": "", "value": "ping"}
+            ]
+          }
+        }
+      ],
+      "control": {
+        "statusProbe": null,
+        "healthProbe": null,
+        "startActionId": null,
+        "checkAfterActions": false,
+        "ttlSecs": 60
+      }
+    }
+  },
+  {
+    "id": "mariadb",
+    "category": "databases",
+    "name": "MariaDB",
+    "resource": "mariadb",
+    "manager": "direct",
+    "color": "#b89972",
+    "icon": "database",
+    "source": "https://mariadb.com/docs/server/clients-and-utilities/administrative-tools/mariadb-admin",
+    "direct": {
+      "actions": [
+        {
+          "id": "start",
+          "kind": "start",
+          "label": "start",
+          "mode": "terminal",
+          "timeoutSecs": 0,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "mariadbd",
+            "arguments": []
+          }
+        },
+        {
+          "id": "stop",
+          "kind": "stop",
+          "label": "stop",
+          "mode": "command",
+          "timeoutSecs": 60,
+          "successCodes": [0],
+          "confirm": true,
+          "invocation": {
+            "executable": "mariadb-admin",
+            "arguments": [
+              {"name": "", "value": "shutdown"}
+            ]
+          }
+        },
+        {
+          "id": "status",
+          "kind": "status",
+          "label": "status",
+          "mode": "command",
+          "timeoutSecs": 15,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "mariadb-admin",
+            "arguments": [
+              {"name": "", "value": "ping"}
+            ]
+          }
+        }
+      ],
+      "control": {
+        "statusProbe": null,
+        "healthProbe": null,
+        "startActionId": null,
+        "checkAfterActions": false,
+        "ttlSecs": 60
+      }
+    }
+  },
+  {
+    "id": "mongodb",
+    "category": "databases",
+    "name": "MongoDB",
+    "resource": "mongod",
+    "manager": "direct",
+    "color": "#67ad98",
+    "icon": "mongodb",
+    "source": "https://www.mongodb.com/docs/manual/reference/program/mongod/",
+    "direct": {
+      "actions": [
+        {
+          "id": "start",
+          "kind": "start",
+          "label": "start",
+          "mode": "terminal",
+          "timeoutSecs": 0,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "mongod",
+            "arguments": [
+              {"name": "--dbpath", "value": "/path/to/data"},
+              {"name": "--bind_ip", "value": "127.0.0.1"}
+            ]
+          }
+        },
+        {
+          "id": "stop",
+          "kind": "stop",
+          "label": "stop",
+          "mode": "command",
+          "timeoutSecs": 60,
+          "successCodes": [0],
+          "confirm": true,
+          "invocation": {
+            "executable": "mongosh",
+            "arguments": [
+              {"name": "--quiet", "value": null},
+              {"name": "--eval", "value": "db.getSiblingDB(\"admin\").shutdownServer()"}
+            ]
+          }
+        },
+        {
+          "id": "status",
+          "kind": "status",
+          "label": "status",
+          "mode": "command",
+          "timeoutSecs": 15,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "mongosh",
+            "arguments": [
+              {"name": "--quiet", "value": null},
+              {"name": "--eval", "value": "db.adminCommand({ping:1})"}
+            ]
+          }
+        }
+      ],
+      "control": {
+        "statusProbe": null,
+        "healthProbe": null,
+        "startActionId": null,
+        "checkAfterActions": false,
+        "ttlSecs": 60
+      }
+    }
+  },
+  {
+    "id": "elasticsearch",
+    "category": "databases",
+    "name": "Elasticsearch",
+    "resource": "elasticsearch",
+    "manager": "direct",
+    "color": "#e8b45f",
+    "icon": "elasticsearch",
+    "source": "https://www.elastic.co/docs/deploy-manage/deploy/self-managed/install-elasticsearch-from-archive-on-linux-macos",
+    "direct": {
+      "actions": [
+        {
+          "id": "start",
+          "kind": "start",
+          "label": "start",
+          "mode": "terminal",
+          "timeoutSecs": 0,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "elasticsearch",
+            "arguments": []
+          }
+        }
+      ],
+      "control": {
+        "statusProbe": null,
+        "healthProbe": null,
+        "startActionId": null,
+        "checkAfterActions": false,
+        "ttlSecs": 60
+      }
+    }
+  },
+  {
+    "id": "redis",
+    "category": "caches",
+    "name": "Redis",
+    "resource": "redis-server",
+    "manager": "direct",
+    "color": "#df7f78",
+    "icon": "redis",
+    "source": "https://redis.io/docs/latest/operate/oss_and_stack/install/archive/install-redis/",
+    "direct": {
+      "actions": [
+        {
+          "id": "start",
+          "kind": "start",
+          "label": "start",
+          "mode": "terminal",
+          "timeoutSecs": 0,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "redis-server",
+            "arguments": [
+              {"name": "--bind", "value": "127.0.0.1"}
+            ]
+          }
+        },
+        {
+          "id": "stop",
+          "kind": "stop",
+          "label": "stop",
+          "mode": "command",
+          "timeoutSecs": 60,
+          "successCodes": [0],
+          "confirm": true,
+          "invocation": {
+            "executable": "redis-cli",
+            "arguments": [
+              {"name": "", "value": "shutdown"}
+            ]
+          }
+        },
+        {
+          "id": "status",
+          "kind": "status",
+          "label": "status",
+          "mode": "command",
+          "timeoutSecs": 15,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "redis-cli",
+            "arguments": [
+              {"name": "", "value": "ping"}
+            ]
+          }
+        }
+      ],
+      "control": {
+        "statusProbe": null,
+        "healthProbe": null,
+        "startActionId": null,
+        "checkAfterActions": false,
+        "ttlSecs": 60
+      }
+    }
+  },
+  {
+    "id": "valkey",
+    "category": "caches",
+    "name": "Valkey",
+    "resource": "valkey",
+    "manager": "direct",
+    "color": "#58b9c8",
+    "icon": "database-fast",
+    "source": "https://valkey.io/topics/installation/",
+    "direct": {
+      "actions": [
+        {
+          "id": "start",
+          "kind": "start",
+          "label": "start",
+          "mode": "terminal",
+          "timeoutSecs": 0,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "valkey-server",
+            "arguments": [
+              {"name": "--bind", "value": "127.0.0.1"}
+            ]
+          }
+        },
+        {
+          "id": "stop",
+          "kind": "stop",
+          "label": "stop",
+          "mode": "command",
+          "timeoutSecs": 60,
+          "successCodes": [0],
+          "confirm": true,
+          "invocation": {
+            "executable": "valkey-cli",
+            "arguments": [
+              {"name": "", "value": "shutdown"}
+            ]
+          }
+        },
+        {
+          "id": "status",
+          "kind": "status",
+          "label": "status",
+          "mode": "command",
+          "timeoutSecs": 15,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "valkey-cli",
+            "arguments": [
+              {"name": "", "value": "ping"}
+            ]
+          }
+        }
+      ],
+      "control": {
+        "statusProbe": null,
+        "healthProbe": null,
+        "startActionId": null,
+        "checkAfterActions": false,
+        "ttlSecs": 60
+      }
+    }
+  },
+  {
+    "id": "memcached",
+    "category": "caches",
+    "name": "Memcached",
+    "resource": "memcached",
+    "manager": "direct",
+    "color": "#67ad98",
+    "icon": "memory",
+    "source": "https://docs.memcached.org/serverguide/",
+    "port": 11211,
+    "direct": {
+      "actions": [
+        {
+          "id": "start",
+          "kind": "start",
+          "label": "start",
+          "servicePortVariable": true,
+          "mode": "terminal",
+          "timeoutSecs": 0,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "memcached",
+            "arguments": [
+              {"name": "-l", "value": "127.0.0.1"},
+              {"name": "-m", "value": "64"},
+              {"name": "-p", "value": "{{service.port}}"}
+            ]
+          }
+        }
+      ],
+      "control": {
+        "statusProbe": null,
+        "healthProbe": null,
+        "startActionId": null,
+        "checkAfterActions": false,
+        "ttlSecs": 60
+      }
+    }
+  },
+  {
+    "id": "rabbitmq",
+    "category": "messaging",
+    "name": "RabbitMQ",
+    "resource": "rabbitmq-server",
+    "manager": "direct",
+    "color": "#e8b45f",
+    "icon": "rabbitmq",
+    "source": "https://www.rabbitmq.com/docs/man/rabbitmq-server.8",
+    "direct": {
+      "actions": [
+        {
+          "id": "start",
+          "kind": "start",
+          "label": "start",
+          "mode": "terminal",
+          "timeoutSecs": 0,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "rabbitmq-server",
+            "arguments": []
+          }
+        },
+        {
+          "id": "stop",
+          "kind": "stop",
+          "label": "stop",
+          "mode": "command",
+          "timeoutSecs": 60,
+          "successCodes": [0],
+          "confirm": true,
+          "invocation": {
+            "executable": "rabbitmqctl",
+            "arguments": [
+              {"name": "", "value": "stop"}
+            ]
+          }
+        },
+        {
+          "id": "status",
+          "kind": "status",
+          "label": "status",
+          "mode": "command",
+          "timeoutSecs": 15,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "rabbitmqctl",
+            "arguments": [
+              {"name": "", "value": "status"}
+            ]
+          }
+        }
+      ],
+      "control": {
+        "statusProbe": null,
+        "healthProbe": null,
+        "startActionId": null,
+        "checkAfterActions": false,
+        "ttlSecs": 60
+      }
+    }
+  },
+  {
+    "id": "kafka",
+    "category": "messaging",
+    "name": "Apache Kafka",
+    "resource": "kafka",
+    "manager": "direct",
+    "color": "#9ba6b5",
+    "icon": "apachekafka",
+    "source": "https://kafka.apache.org/41/getting-started/quickstart/",
+    "direct": {
+      "actions": [
+        {
+          "id": "start",
+          "kind": "start",
+          "label": "start",
+          "mode": "terminal",
+          "timeoutSecs": 0,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "kafka-server-start.sh",
+            "arguments": [
+              {"name": "", "value": "/path/to/kafka/config/server.properties"}
+            ]
+          }
+        }
+      ],
+      "control": {
+        "statusProbe": null,
+        "healthProbe": null,
+        "startActionId": null,
+        "checkAfterActions": false,
+        "ttlSecs": 60
+      }
+    }
+  },
+  {
+    "id": "prometheus",
+    "category": "observability",
+    "name": "Prometheus",
+    "resource": "prometheus",
+    "manager": "direct",
+    "color": "#df7f78",
+    "icon": "prometheus",
+    "source": "https://prometheus.io/docs/prometheus/latest/getting_started/",
+    "port": 9090,
+    "direct": {
+      "actions": [
+        {
+          "id": "start",
+          "kind": "start",
+          "label": "start",
+          "servicePortVariable": true,
+          "mode": "terminal",
+          "timeoutSecs": 0,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "prometheus",
+            "arguments": [
+              {"name": "--config.file", "value": "/path/to/prometheus.yml"},
+              {"name": "--web.listen-address", "value": "127.0.0.1:{{service.port}}"}
+            ]
+          }
+        }
+      ],
+      "control": {
+        "statusProbe": null,
+        "healthProbe": null,
+        "startActionId": null,
+        "checkAfterActions": false,
+        "ttlSecs": 60
+      }
+    }
+  },
+  {
+    "id": "grafana",
+    "category": "observability",
+    "name": "Grafana",
+    "resource": "grafana-server",
+    "manager": "direct",
+    "color": "#e8b45f",
+    "icon": "grafana",
+    "source": "https://grafana.com/docs/grafana/latest/setup-grafana/start-restart-grafana/",
+    "direct": {
+      "actions": [
+        {
+          "id": "start",
+          "kind": "start",
+          "label": "start",
+          "mode": "terminal",
+          "timeoutSecs": 0,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "grafana",
+            "arguments": [
+              {"name": "", "value": "server"},
+              {"name": "--homepath", "value": "/path/to/grafana"}
+            ]
+          }
+        }
+      ],
+      "control": {
+        "statusProbe": null,
+        "healthProbe": null,
+        "startActionId": null,
+        "checkAfterActions": false,
+        "ttlSecs": 60
+      }
+    }
+  },
+  {
+    "id": "minio",
+    "category": "storage",
+    "name": "MinIO",
+    "resource": "minio",
+    "manager": "direct",
+    "color": "#df7f78",
+    "icon": "minio",
+    "source": "https://github.com/minio/minio/blob/master/docs/config/README.md",
+    "port": 9000,
+    "direct": {
+      "actions": [
+        {
+          "id": "start",
+          "kind": "start",
+          "label": "start",
+          "servicePortVariable": true,
+          "mode": "terminal",
+          "timeoutSecs": 0,
+          "successCodes": [0],
+          "confirm": false,
+          "invocation": {
+            "executable": "minio",
+            "arguments": [
+              {"name": "", "value": "server"},
+              {"name": "", "value": "/path/to/data"},
+              {"name": "--address", "value": "127.0.0.1:{{service.port}}"},
+              {"name": "--console-address", "value": "127.0.0.1:9001"}
+            ]
+          }
+        }
+      ],
+      "control": {
+        "statusProbe": null,
+        "healthProbe": null,
+        "startActionId": null,
+        "checkAfterActions": false,
+        "ttlSecs": 60
+      }
+    }
+  },
+  {
+    "id": "systemdUser",
+    "category": "generic",
+    "name": "systemd · User service",
+    "nameKey": "templates.systemdUser",
+    "resource": "my-service",
+    "manager": "systemdUser",
+    "color": "#9ba6b5",
+    "icon": "server-cog",
+    "source": "https://www.freedesktop.org/software/systemd/man/latest/systemctl.html"
+  },
+  {
+    "id": "systemdSystem",
+    "category": "generic",
+    "name": "systemd · System service",
+    "nameKey": "templates.systemdSystem",
+    "resource": "my-service",
+    "manager": "systemdSystem",
+    "color": "#9ba6b5",
+    "icon": "server-cog",
+    "source": "https://www.freedesktop.org/software/systemd/man/latest/systemctl.html"
+  },
+  {
+    "id": "tomcat-systemd",
+    "category": "web",
+    "name": "Tomcat · systemd",
+    "resource": "tomcat",
+    "manager": "systemdSystem",
+    "color": "#e8b45f",
+    "icon": "apachetomcat",
+    "source": "https://tomcat.apache.org/tomcat-11.0-doc/setup.html"
+  },
+  {
+    "id": "nginx-systemd",
+    "category": "web",
+    "name": "nginx · systemd",
+    "resource": "nginx",
+    "manager": "systemdSystem",
+    "color": "#67ad98",
+    "icon": "nginx",
+    "source": "https://nginx.org/en/docs/control.html"
+  },
+  {
+    "id": "dockerEngine-systemd",
+    "category": "containers",
+    "name": "Docker Engine · systemd",
+    "resource": "docker",
+    "manager": "systemdSystem",
+    "color": "#5b9fe6",
+    "icon": "docker",
+    "source": "https://docs.docker.com/engine/daemon/start/"
+  },
+  {
+    "id": "jupyter-systemd",
+    "port": 8888,
+    "category": "development",
+    "name": "JupyterLab · systemd",
+    "resource": "oria-jupyter",
+    "manager": "systemdUser",
+    "color": "#e8b45f",
+    "icon": "jupyter",
+    "source": "https://jupyterlab.readthedocs.io/en/stable/getting_started/starting.html",
+    "launch": {
+      "executable": "jupyter",
+      "arguments": [
+        {"name": "", "value": "lab"},
+        {"name": "--no-browser", "value": null},
+        {"name": "--ip", "value": "127.0.0.1"},
+        {"name": "--port", "value": "{{service.port}}"}
+      ]
+    }
+  },
+  {
+    "id": "vnc-systemd",
+    "category": "desktop",
+    "name": "VNC · TigerVNC · systemd",
+    "resource": "oria-vnc",
+    "manager": "systemdUser",
+    "color": "#a58adf",
+    "icon": "remote-desktop",
+    "source": "https://manpages.debian.org/unstable/tigervnc-standalone-server/tigervncserver.1.en.html",
+    "launch": {
+      "executable": "tigervncserver",
+      "arguments": [
+        {"name": "", "value": ":1"},
+        {"name": "-fg", "value": null},
+        {"name": "-localhost", "value": "yes"}
+      ]
+    }
+  },
+  {
+    "id": "gitea-systemd",
+    "port": 3000,
+    "category": "development",
+    "name": "Gitea · systemd",
+    "resource": "oria-gitea",
+    "manager": "systemdUser",
+    "color": "#67ad98",
+    "icon": "gitea",
+    "source": "https://docs.gitea.com/administration/command-line",
+    "launch": {
+      "executable": "gitea",
+      "arguments": [
+        {"name": "", "value": "web"},
+        {"name": "--port", "value": "{{service.port}}"}
+      ]
+    }
+  },
+  {
+    "id": "dsh-systemd",
+    "port": 3080,
+    "category": "inference",
+    "name": "DeepSeek Harness · systemd",
+    "resource": "oria-dsh",
+    "manager": "systemdUser",
+    "color": "#5b9fe6",
+    "icon": "dsh",
+    "source": "https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/cli-help.md",
+    "launch": {
+      "executable": "dsh",
+      "arguments": [
+        {"name": "--profile", "value": "web"},
+        {"name": "--host", "value": "127.0.0.1"},
+        {"name": "--port", "value": "{{service.port}}"}
+      ]
+    }
+  },
+  {
+    "id": "ollama-systemd",
+    "category": "inference",
+    "name": "Ollama · systemd",
+    "resource": "oria-ollama",
+    "manager": "systemdUser",
+    "color": "#9ba6b5",
+    "icon": "ollama",
+    "source": "https://docs.ollama.com/cli",
+    "launch": {
+      "executable": "ollama",
+      "arguments": [
+        {"name": "", "value": "serve"}
+      ]
+    }
+  },
+  {
+    "id": "llamacpp-systemd",
+    "port": 8080,
+    "category": "inference",
+    "name": "llama.cpp · systemd",
+    "resource": "oria-llamacpp",
+    "manager": "systemdUser",
+    "color": "#a58adf",
+    "icon": "cpu",
+    "source": "https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md",
+    "launch": {
+      "executable": "llama-server",
+      "arguments": [
+        {"name": "--model", "value": "/path/to/model.gguf"},
+        {"name": "--host", "value": "127.0.0.1"},
+        {"name": "--port", "value": "{{service.port}}"}
+      ]
+    }
+  },
+  {
+    "id": "vllm-systemd",
+    "port": 8000,
+    "category": "inference",
+    "name": "vLLM · systemd",
+    "resource": "oria-vllm",
+    "manager": "systemdUser",
+    "color": "#58b9c8",
+    "icon": "brain",
+    "source": "https://docs.vllm.ai/en/latest/cli/serve/",
+    "launch": {
+      "executable": "vllm",
+      "arguments": [
+        {"name": "", "value": "serve"},
+        {"name": "", "value": "Qwen/Qwen3-0.6B"},
+        {"name": "--host", "value": "127.0.0.1"},
+        {"name": "--port", "value": "{{service.port}}"}
+      ]
+    }
+  },
+  {
+    "id": "sglang-systemd",
+    "port": 30000,
+    "category": "inference",
+    "name": "SGLang · systemd",
+    "resource": "oria-sglang",
+    "manager": "systemdUser",
+    "color": "#df7f78",
+    "icon": "brain",
+    "source": "https://github.com/sgl-project/sglang/blob/main/docs/docs/get-started/quickstart.mdx",
+    "launch": {
+      "executable": "sglang",
+      "arguments": [
+        {"name": "", "value": "serve"},
+        {"name": "", "value": "Qwen/Qwen3-0.6B"},
+        {"name": "--host", "value": "127.0.0.1"},
+        {"name": "--port", "value": "{{service.port}}"}
+      ]
+    }
+  },
+  {
+    "id": "xinference-systemd",
+    "port": 9997,
+    "category": "inference",
+    "name": "Xinference · systemd",
+    "resource": "oria-xinference",
+    "manager": "systemdUser",
+    "color": "#67ad98",
+    "icon": "brain",
+    "source": "https://inference.readthedocs.io/en/stable/getting_started/using_xinference.html",
+    "launch": {
+      "executable": "xinference-local",
+      "arguments": [
+        {"name": "--host", "value": "127.0.0.1"},
+        {"name": "--port", "value": "{{service.port}}"}
+      ]
+    }
+  },
+  {
+    "id": "lmdeploy-systemd",
+    "port": 23333,
+    "category": "inference",
+    "name": "LMDeploy · systemd",
+    "resource": "oria-lmdeploy",
+    "manager": "systemdUser",
+    "color": "#e8b45f",
+    "icon": "brain",
+    "source": "https://lmdeploy.readthedocs.io/en/latest/llm/api_server.html",
+    "launch": {
+      "executable": "lmdeploy",
+      "arguments": [
+        {"name": "", "value": "serve"},
+        {"name": "", "value": "api_server"},
+        {"name": "", "value": "internlm/internlm2_5-7b-chat"},
+        {"name": "--server-name", "value": "127.0.0.1"},
+        {"name": "--server-port", "value": "{{service.port}}"}
+      ]
+    }
+  },
+  {
+    "id": "tgi-systemd",
+    "port": 8080,
+    "category": "inference",
+    "name": "Hugging Face TGI · systemd",
+    "resource": "oria-tgi",
+    "manager": "systemdUser",
+    "color": "#e8b45f",
+    "icon": "huggingface",
+    "source": "https://huggingface.co/docs/text-generation-inference/en/basic_tutorials/launcher",
+    "launch": {
+      "executable": "text-generation-launcher",
+      "arguments": [
+        {"name": "--model-id", "value": "Qwen/Qwen2.5-0.5B-Instruct"},
+        {"name": "--hostname", "value": "127.0.0.1"},
+        {"name": "--port", "value": "{{service.port}}"}
+      ]
+    }
+  },
+  {
+    "id": "tensorrt-systemd",
+    "port": 8000,
+    "category": "inference",
+    "name": "TensorRT-LLM · systemd",
+    "resource": "oria-tensorrt",
+    "manager": "systemdUser",
+    "color": "#67ad98",
+    "icon": "nvidia",
+    "source": "https://nvidia.github.io/TensorRT-LLM/commands/trtllm-serve.html",
+    "launch": {
+      "executable": "trtllm-serve",
+      "arguments": [
+        {"name": "", "value": "/path/to/model"},
+        {"name": "--host", "value": "127.0.0.1"},
+        {"name": "--port", "value": "{{service.port}}"}
+      ]
+    }
+  },
+  {
+    "id": "litellm-systemd",
+    "port": 4000,
+    "category": "inference",
+    "name": "LiteLLM · systemd",
+    "resource": "oria-litellm",
+    "manager": "systemdUser",
+    "color": "#a58adf",
+    "icon": "network",
+    "source": "https://docs.litellm.ai/docs/proxy/quick_start",
+    "launch": {
+      "executable": "litellm",
+      "arguments": [
+        {"name": "--model", "value": "ollama/llama3.2"},
+        {"name": "--host", "value": "127.0.0.1"},
+        {"name": "--port", "value": "{{service.port}}"}
+      ]
+    }
+  },
+  {
+    "id": "postgresql-systemd",
+    "category": "databases",
+    "name": "PostgreSQL · systemd",
+    "resource": "postgresql",
+    "manager": "systemdSystem",
+    "color": "#5b9fe6",
+    "icon": "postgresql",
+    "source": "https://www.postgresql.org/docs/current/server-start.html"
+  },
+  {
+    "id": "mysql-systemd",
+    "category": "databases",
+    "name": "MySQL · systemd",
+    "resource": "mysql",
+    "manager": "systemdSystem",
+    "color": "#5b9fe6",
+    "icon": "mysql",
+    "source": "https://dev.mysql.com/doc/refman/8.4/en/using-systemd.html"
+  },
+  {
+    "id": "mariadb-systemd",
+    "category": "databases",
+    "name": "MariaDB · systemd",
+    "resource": "mariadb",
+    "manager": "systemdSystem",
+    "color": "#b89972",
+    "icon": "database",
+    "source": "https://mariadb.com/docs/server/server-management/starting-and-stopping-mariadb/systemd"
+  },
+  {
+    "id": "mongodb-systemd",
+    "category": "databases",
+    "name": "MongoDB · systemd",
+    "resource": "mongod",
+    "manager": "systemdSystem",
+    "color": "#67ad98",
+    "icon": "mongodb",
+    "source": "https://www.mongodb.com/docs/manual/administration/run-mongodb-systemd/"
+  },
+  {
+    "id": "elasticsearch-systemd",
+    "category": "databases",
+    "name": "Elasticsearch · systemd",
+    "resource": "elasticsearch",
+    "manager": "systemdSystem",
+    "color": "#e8b45f",
+    "icon": "elasticsearch",
+    "source": "https://www.elastic.co/docs/deploy-manage/deploy/self-managed/install-elasticsearch-with-debian-package"
+  },
+  {
+    "id": "redis-systemd",
+    "category": "caches",
+    "name": "Redis · systemd",
+    "resource": "redis-server",
+    "manager": "systemdSystem",
+    "color": "#df7f78",
+    "icon": "redis",
+    "source": "https://redis.io/docs/latest/operate/oss_and_stack/install/archive/install-redis/install-redis-on-linux/"
+  },
+  {
+    "id": "valkey-systemd",
+    "category": "caches",
+    "name": "Valkey · systemd",
+    "resource": "valkey",
+    "manager": "systemdSystem",
+    "color": "#58b9c8",
+    "icon": "database-fast",
+    "source": "https://valkey.io/topics/installation/"
+  },
+  {
+    "id": "memcached-systemd",
+    "category": "caches",
+    "name": "Memcached · systemd",
+    "resource": "memcached",
+    "manager": "systemdSystem",
+    "color": "#67ad98",
+    "icon": "memory",
+    "source": "https://docs.memcached.org/serverguide/"
+  },
+  {
+    "id": "rabbitmq-systemd",
+    "category": "messaging",
+    "name": "RabbitMQ · systemd",
+    "resource": "rabbitmq-server",
+    "manager": "systemdSystem",
+    "color": "#e8b45f",
+    "icon": "rabbitmq",
+    "source": "https://www.rabbitmq.com/docs/install-debian"
+  },
+  {
+    "id": "kafka-systemd",
+    "category": "messaging",
+    "name": "Apache Kafka · systemd",
+    "resource": "kafka",
+    "manager": "systemdSystem",
+    "color": "#9ba6b5",
+    "icon": "apachekafka",
+    "source": "https://kafka.apache.org/41/getting-started/quickstart/"
+  },
+  {
+    "id": "prometheus-systemd",
+    "category": "observability",
+    "name": "Prometheus · systemd",
+    "resource": "prometheus",
+    "manager": "systemdSystem",
+    "color": "#df7f78",
+    "icon": "prometheus",
+    "source": "https://prometheus.io/docs/prometheus/latest/getting_started/"
+  },
+  {
+    "id": "grafana-systemd",
+    "category": "observability",
+    "name": "Grafana · systemd",
+    "resource": "grafana-server",
+    "manager": "systemdSystem",
+    "color": "#e8b45f",
+    "icon": "grafana",
+    "source": "https://grafana.com/docs/grafana/latest/setup-grafana/start-restart-grafana/"
+  },
+  {
+    "id": "minio-systemd",
+    "category": "storage",
+    "name": "MinIO · systemd",
+    "resource": "minio",
+    "manager": "systemdSystem",
+    "color": "#df7f78",
+    "icon": "minio",
+    "source": "https://github.com/minio/minio-service/blob/master/linux-systemd/minio.service"
+  }
+]

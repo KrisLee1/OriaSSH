@@ -383,7 +383,7 @@ export function ImportConfigReview({
             )}
             {h.proxyJump && (
               <p className="muted wrap-anywhere">
-                ProxyJump:{" "}
+                {t("proxyJump")}{" · "}
                 {workspace
                   ? h.proxyJump
                       .split(",")

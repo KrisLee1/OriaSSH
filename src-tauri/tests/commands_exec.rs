@@ -11,6 +11,7 @@ use std::{
 };
 fn run(id: &str) -> Run {
     Run {
+        auth_host_id: None,
         id: id.into(),
         request_id: format!("request-{id}"),
         service_id: format!("service-{id}"),

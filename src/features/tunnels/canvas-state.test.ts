@@ -4,6 +4,7 @@ import {
   canvasLayout,
   readCanvasLayout,
   localPortSide,
+  connectionPortSides,
   localCardSize,
   localPortOffsets,
   reconcileCanvasNodes,
@@ -17,10 +18,17 @@ const initial = (): Node[] => [
 ];
 describe("canvas state across dragging and runtime snapshots", () => {
   it("restores valid saved positions even when a neighboring entry is damaged", () => {
-    for (const value of [null, "{", "null", "[]", "42"]) expect(readCanvasLayout(value)).toEqual({});
-    expect(readCanvasLayout(JSON.stringify({
-      local: { x: -200, y: 0 }, "host:a": { x: "100", y: 4 }, "host:b": null,
-    }))).toEqual({ local: { x: -200, y: 0 } });
+    for (const value of [null, "{", "null", "[]", "42"])
+      expect(readCanvasLayout(value)).toEqual({});
+    expect(
+      readCanvasLayout(
+        JSON.stringify({
+          local: { x: -200, y: 0 },
+          "host:a": { x: "100", y: 4 },
+          "host:b": null,
+        }),
+      ),
+    ).toEqual({ local: { x: -200, y: 0 } });
   });
   it("retains the entire node collection when no rendered fact or geometry changed", () => {
     const nodes = initial();
@@ -67,6 +75,23 @@ describe("canvas state across dragging and runtime snapshots", () => {
       expect(nodes[0]).toBe(local);
       expect(nodes[2]).toBe(other);
       expect((nodes[1].data.runtimes as (typeof a)[])[0].sent).toBe(frame);
+    }
+  });
+  it("attaches forwards to the side of their row independently of all four local sides", () => {
+    const local = { x: 0, y: 0 };
+    for (const [host, expected] of [
+      [{ x: -500, y: 10 }, Position.Right],
+      [{ x: 400, y: 32 }, Position.Left],
+      [{ x: 0, y: -300 }, Position.Left],
+      [{ x: 0, y: 450 }, Position.Left],
+    ] as const) {
+      for (const side of Object.values(Position)) {
+        const placement = { side, offset: 0.4 };
+        expect(connectionPortSides(local, host, placement)).toEqual({
+          local: side,
+          host: expected,
+        });
+      }
     }
   });
   it("routes local endpoints to all four sides and reserves space for their labels", () => {
@@ -125,7 +150,9 @@ describe("canvas state across dragging and runtime snapshots", () => {
     ];
     const size = localCardSize(ports);
     const offsets = localPortOffsets(ports, size);
-    const [leftTop, rightTop] = offsets.slice(0, 2).map((offset) => offset * size.width);
+    const [leftTop, rightTop] = offsets
+      .slice(0, 2)
+      .map((offset) => offset * size.width);
     const right = offsets.slice(2, 6).map((offset) => offset * size.height);
     expect(rightTop - leftTop).toBeCloseTo(64);
     expect(right[0]).toBeCloseTo(38);

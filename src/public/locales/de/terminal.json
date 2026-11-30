@@ -1,4 +1,7 @@
 {
+  "agentRequestsInput": "{{name}} wartet auf deine Eingabe",
+  "agentDraft": "Agent-Entwurf",
+  "takeOverAgent": "Zugriff für {{name}} beenden",
   "detachPane": "Bereich ziehen oder per Klick in die Tableiste verschieben",
   "savedCommands": "Gespeicherte Befehle",
   "saveCommand": "Befehl speichern",
@@ -52,11 +55,10 @@
   "reconnect": "Neu verbinden",
   "loading": "Terminal wird geladen…",
   "empty": "Öffnen Sie ein Terminal von einem SSH-Host oder sehen Sie hier Befehlsausgaben.",
-  "connectHint": "Verbindung nur auf Anforderung. Jedes Terminal verwendet eine eigene SSH-Verbindung.",
-  "closeHint": "Interaktive Sitzung trennen? Entfernte Prozesse können weiterlaufen. Der Dienst wird dadurch nicht gestoppt.",
   "trust": "Host vertrauen",
   "trustHint": "Prüfen Sie den Fingerabdruck mit der Serveradministration.",
   "tools": "Terminalwerkzeuge",
+  "sudoPasswordHint": "Passwort eingeben",
   "input": "Terminaleingabe",
   "copy": "Kopieren",
   "paste": "Einfügen",
@@ -120,7 +122,10 @@
     "terminalRequired": "Passende Ausführungsart wählen.",
     "stillRunning": "Warten Sie auf die Trennung.",
     "hostUsedByTerminal": "Dieser Host wird von einem aktiven Terminal verwendet.",
-    "cleanup": "Sitzungsbereinigung fehlgeschlagen."
+    "cleanup": "Sitzungsbereinigung fehlgeschlagen.",
+    "invalid_panes": "Das Terminal-Layout ist ungültig. Schließen Sie ein Terminal und versuchen Sie es erneut.",
+    "session_unavailable": "Sitzung geändert. Öffnen Sie eine neue.",
+    "unknown_session": "Sitzung existiert nicht mehr."
   },
   "phase": {
     "connecting": "Verbindungsaufbau",
@@ -146,5 +151,8 @@
   "resizeWidth": "Panelbreite anpassen (Pfeiltasten Links/Rechts)",
   "closeSearch": "Suche schließen",
   "remoteUnknownShort": "Remote-Status unbekannt",
-  "screenReaderOutputLimit": "Zu viel Terminalausgabe zum Vorlesen. Navigieren Sie zur Ausgabe, um weiterzulesen."
+  "screenReaderOutputLimit": "Zu viel Terminalausgabe zum Vorlesen. Navigieren Sie zur Ausgabe, um weiterzulesen.",
+  "delegateTerminal": "An {{name}} übergeben",
+  "shareHistory": "Befehlsverlauf mit {{name}} teilen",
+  "stopSharingHistory": "Freigabe für {{name}} beenden"
 }

@@ -76,6 +76,7 @@ import {
   MonitorIcon,
   ExternalLinkIcon,
   ScreenShareIcon,
+  ShieldCheckIcon,
   ActivityIcon,
   FileTextIcon,
   RotateCwIcon,
@@ -140,6 +141,7 @@ import {
   reviewScript,
   allowsUnlimitedAction,
   serviceForwardReachableAt,
+  serviceActionLabel,
 } from "./command-model";
 
 import {
@@ -160,6 +162,7 @@ interface ServiceUI {
   running: (service: RemoteService, targetId?: string) => boolean;
   inspect: (service: RemoteService, targetId?: string) => void;
   create: (hostId: string) => void;
+  reviewExecution: (service: RemoteService) => void;
   definitionLocked: (service: RemoteService) => boolean;
   edit: (service: RemoteService) => void;
   remove: (service: RemoteService) => void;
@@ -330,6 +333,11 @@ export const ServiceCommandsButton = memo(function ServiceCommandsButton({
                   {icon}
                   <span>{service.name}</span>
                 </DropdownMenuLabel>
+                {service.executionEnabled === false && (service.actions.length > 0 || service.control?.healthProbe) && (
+                  <DropdownMenuItem disabled={ui.definitionLocked(service)} onClick={() => ui.reviewExecution(service)}>
+                    <ShieldCheckIcon />{t("sharing.enableReview")}
+                  </DropdownMenuItem>
+                )}
                 {service.actions
                   .filter((a) => !(foreground && a.kind === "stop"))
                   .map((action) => {
@@ -341,7 +349,7 @@ export const ServiceCommandsButton = memo(function ServiceCommandsButton({
                         onClick={() => ui.execute(service, action, targetId)}
                       >
                         <Icon aria-hidden="true" />
-                        {action.id === managed?.status.id ? t("restoreRunningState") : action.label}
+                        {action.id === managed?.status.id ? t("restoreRunningState") : serviceActionLabel(action, t)}
                       </DropdownMenuItem>
                     );
                   })}
@@ -561,7 +569,12 @@ function CanvasServiceCard({ host, service, canLink, linked, ports, forwardContr
           onClick={() => ui.remove(service)}>
           <Trash2Icon aria-hidden="true" />
         </Button>
-        {hasMainAction && (
+        {service.executionEnabled === false && !foreground && !activeRun && (service.actions.length > 0 || service.control?.healthProbe) ? (
+          <Button type="button" size="sm" variant="primary-soft" aria-haspopup="dialog"
+            disabled={!bridge.desktop || ui.definitionLocked(service)} onClick={() => ui.reviewExecution(service)}>
+            <ShieldCheckIcon aria-hidden="true" />{t("sharing.enableReview")}
+          </Button>
+        ) : hasMainAction && (
           <Button type="button" size="sm"
             variant={foreground || activeRun || running ? "destructive" : "primary-soft"}
             disabled={foreground ? workspace?.busy : activeRun ? terminating : actionsDisabled}
@@ -571,7 +584,7 @@ function CanvasServiceCard({ host, service, canLink, linked, ports, forwardContr
               else if (action) ui.execute(service, action, target);
             }}>
             {foreground || activeRun || running ? <SquareIcon aria-hidden="true" /> : <PlayIcon aria-hidden="true" />}
-            {foreground || activeRun ? t(terminating ? "terminating" : "terminateCommand") : action?.label}
+            {foreground || activeRun ? t(terminating ? "terminating" : "terminateCommand") : action && serviceActionLabel(action, t)}
           </Button>
         )}
       </footer>
@@ -716,7 +729,7 @@ function PresetCommandScope({ data, onSnapshot, children }: PresetCommandProvide
     preview.id === intent.service.id &&
     preview.revision === intent.service.revision &&
     currentService?.revision === preview.revision;
-  const [deleting, setDeleting] = useState<RemoteService[] | null>(null);
+  const [deleting, setDeleting] = useState<{ services: RemoteService[]; impact: bridge.ServiceDeletionImpact } | null>(null);
   const [secrets, setSecrets] = useState<Record<string, string>>({});
   const [remember, setRemember] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false),
@@ -982,7 +995,7 @@ function PresetCommandScope({ data, onSnapshot, children }: PresetCommandProvide
     else void start(service, action, {}, {}, operation, ruleId, loginId);
   };
   const trust = runs.find(
-    (r) => r.phase === "verifying-host" && commandActive(r) && r.fingerprint &&
+    (r) => !r.id.startsWith("command:agent:") && r.phase === "verifying-host" && commandActive(r) && r.fingerprint &&
       !restoringRequests.current.has(r.requestId),
   );
   const close = () => {
@@ -1076,17 +1089,29 @@ function PresetCommandScope({ data, onSnapshot, children }: PresetCommandProvide
     return serviceRuntimeState(service, hostId, login, runs, observations,
       session?.phase === "running" && session.finishedAt === null);
   };
+  const reviewExecution = (service: RemoteService) => void perform(async () => {
+    const commands = await bridge.previewServiceCommands(service.id, service.revision);
+    setInspectingService(null);
+    setReviewing({
+      ...service,
+      actions: service.actions.map((action) => ({ ...action, command: commands[action.id] })),
+    });
+  });
   const serviceUi = useMemo<ServiceUI>(
     () => ({
       data,
       definitionLocked,
+      reviewExecution,
       edit: (service) => {
         setError("");
         setEditing(structuredClone(service));
       },
       remove: (service) => {
         setError("");
-        setDeleting([service]);
+        void perform(async () => {
+          const impact = await bridge.previewServiceDeletion([{id:service.id,revision:service.revision}]);
+          setDeleting({services:[service],impact});
+        });
       },
       output: (service, hostId) => serviceCommandOutput(
         runs.filter((run) => !restoringRequests.current.has(run.requestId)),
@@ -1169,7 +1194,7 @@ function PresetCommandScope({ data, onSnapshot, children }: PresetCommandProvide
               renderAction={(action) => action.id !== inspectingService.control?.statusProbe?.actionId && (
                 <div className="inline-actions">
                   <Button type="button" size="xs" variant="outline"
-                    aria-label={`${t("execute")} ${action.label}`}
+                    aria-label={`${t("execute")} ${serviceActionLabel(action, t)}`}
                     disabled={isDisabled(inspectingService, inspectionTarget)}
                     onClick={() => {
                       setInspectingService(null);
@@ -1188,8 +1213,7 @@ function PresetCommandScope({ data, onSnapshot, children }: PresetCommandProvide
             <Button variant="outline" disabled={!bridge.desktop || busy || workspace?.serviceBusy(inspectingService.id) ||
               runs.some(run => run.serviceId === inspectingService.id && commandActive(run))} onClick={() => {
               if (inspectingService.executionEnabled === false) {
-                setReviewing(inspectingService);
-                setInspectingService(null);
+                reviewExecution(inspectingService);
               } else void perform(async () => {
                 onSnapshot(await bridge.setServiceExecution(inspectingService.id, inspectingService.revision, false, false));
                 setInspectingService(null);
@@ -1204,7 +1228,7 @@ function PresetCommandScope({ data, onSnapshot, children }: PresetCommandProvide
             endpoint={
               serviceRules(reviewing, data)
                 .map((rule) => rule.name)
-                .join(" · ") || t("serviceUnbound")
+                .join(" · ") || data.hosts.filter((host) => serviceHostIds(reviewing, data).includes(host.id)).map((host) => host.name).join(" · ") || t("serviceUnbound")
             }
             busy={busy}
             error={formatUiError(error, t)}
@@ -1249,7 +1273,7 @@ function PresetCommandScope({ data, onSnapshot, children }: PresetCommandProvide
         {intent && (
           <Modal
             key="command-intent"
-            title={intent.action.label}
+            title={serviceActionLabel(intent.action, t)}
             description={t("executeHint")}
             close={() => {
               setIntent(null);
@@ -1360,15 +1384,25 @@ function PresetCommandScope({ data, onSnapshot, children }: PresetCommandProvide
         {deleting && (
           <Modal
             key="delete-service"
-            title={t("batch.deleteTitle", { count: deleting.length })}
+            title={t("batch.deleteTitle", { count: deleting.services.length })}
             description={t("deleteHint")}
             close={() => setDeleting(null)}
           >
             <ul className="delete-targets">
-              {deleting.map((service) => (
+              {deleting.services.map((service) => (
                 <li key={service.id}>{service.name}</li>
               ))}
             </ul>
+            {deleting.impact.forwards.length > 0 && (
+              <><strong>{t("deletedLocalForwards")}</strong><ul className="delete-targets">
+                {deleting.impact.forwards.map(rule => <li key={rule.id}>{rule.name} · {rule.bindAddress}:{rule.bindPort || t("autoPort", {ns:"tunnel"})}</li>)}
+              </ul></>
+            )}
+            {deleting.impact.unlinkedServices.length > 0 && (
+              <><strong>{t("unlinkedServices")}</strong><ul className="delete-targets">
+                {deleting.impact.unlinkedServices.map(service => <li key={service.id}>{service.name}</li>)}
+              </ul></>
+            )}
             {error && (
               <p className="inline-error" role="alert">
                 {formatUiError(error, t)}
@@ -1391,7 +1425,8 @@ function PresetCommandScope({ data, onSnapshot, children }: PresetCommandProvide
                   void perform(async () => {
                     onSnapshot(
                       await bridge.deleteServiceProfiles(
-                        deleting.map(({ id, revision }) => ({ id, revision })),
+                        deleting.services.map(({ id, revision }) => ({ id, revision })),
+                        deleting.impact,
                       ),
                     );
                     setDeleting(null);
@@ -1474,10 +1509,14 @@ export function ServiceEditor({
       label,
     })),
   ];
-  const [draft, setDraft] = useState<RemoteService>(() => ({
-    ...restoreSystemdCommand(service),
-    hostIds: serviceHostIds(service, data),
-  }));
+  const [draft, setDraft] = useState<RemoteService>(() => {
+    const restored = restoreSystemdCommand(service);
+    return {
+      ...restored,
+      actions: restored.actions.map(action => ({ ...action, label: serviceActionLabel(action, t) })),
+      hostIds: serviceHostIds(service, data),
+    };
+  });
   const [templateOpen, setTemplateOpen] = useState(false);
   const [configuringSystemd, setConfiguringSystemd] = useState(false);
   const [addedActionId, setAddedActionId] = useState("");
@@ -2465,8 +2504,8 @@ export function CommandResult({
         <div className="command-output-toolbar">
           <TabsList variant="soft" aria-label={t("output")}>
             <TabsTrigger value="all">{t("allOutput")}</TabsTrigger>
-            <TabsTrigger value="stdout">stdout</TabsTrigger>
-            <TabsTrigger value="stderr">stderr</TabsTrigger>
+            <TabsTrigger value="stdout">{t("stdout")}</TabsTrigger>
+            <TabsTrigger value="stderr">{t("stderr")}</TabsTrigger>
           </TabsList>
           <div className="command-output-actions">
             <ToggleGroup<"formatted" | "raw">

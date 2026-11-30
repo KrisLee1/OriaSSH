@@ -1,4 +1,5 @@
 //! Bounded POSIX-sh templates, never evaluated locally. No arbitrary substitution or sudo.
+pub mod catalog;
 use crate::{
     commands::{Action, ExecutionMode},
     service_control::{Control, StatusProbe},

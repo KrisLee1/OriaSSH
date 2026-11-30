@@ -286,7 +286,7 @@ async function viewer(cfg) {
         "VNC password form",
       );
       field.value = value;
-      const toggle = field.form.querySelector('button[aria-controls="vnc-password"]');
+      const toggle = field.form.querySelector(`button[aria-controls="${field.id}"]`);
       toggle.click();
       await until(() => field.type === "text" && field.value === value, "show password");
       toggle.click();

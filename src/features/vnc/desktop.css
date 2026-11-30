@@ -51,19 +51,16 @@
   padding: 1rem;
   box-shadow: var(--oria-shadow-sm);
 }
-.header-center > .vnc-target {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.vnc-floating-header .header-center .vnc-tab-list {
+  width: max-content;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border: 0;
   border-radius: var(--radius-xl);
-  padding: 0.375rem 0.75rem;
-  font-size: 0.8125rem;
+  padding: 2px;
+  scrollbar-width: none;
 }
-@media (max-width: 400px) {
-  .header-center > .vnc-target {
-    padding-inline: 0.125rem;
-  }
-}
+.vnc-tab-list .terminal-tab-entry { max-width: min(240px, 100%); }
 .vnc-error {
   padding: 0.5rem 0.85rem;
   color: var(--destructive);

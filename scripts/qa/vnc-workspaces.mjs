@@ -449,7 +449,7 @@ try {
       (p) => p.url.includes("#vnc") && !known.includes(p.id),
     );
     await until(
-      () => viewer.evaluate("!!document.querySelector('.vnc-target')?.title"),
+      () => viewer.evaluate("!!document.querySelector('.vnc-tab-list [aria-selected=true]')?.title"),
       "rule viewer",
     );
     return viewer;

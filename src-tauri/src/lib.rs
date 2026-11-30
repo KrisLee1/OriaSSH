@@ -1,4 +1,8 @@
 mod activity;
+pub mod agent_cli_commands;
+#[cfg(target_os = "macos")]
+mod agent_cli_link;
+pub mod agent_transport;
 mod app;
 mod application_icon;
 pub mod batch;
@@ -91,6 +95,15 @@ pub fn run() {
                     native_message::language(),
                 ))
             })?));
+            #[cfg(target_os = "macos")]
+            if app::state(app.handle()).agent_enabled() {
+                agent_cli_link::configure();
+            }
+            agent_transport::Listener::install(
+                app.handle(),
+                &directory,
+                app::state(app.handle()).agent_enabled(),
+            );
             let updates = Arc::new(updater::UpdateState::load(app.handle(), directory));
             app.manage(updates.clone());
             let update_app = app.handle().clone();
@@ -197,6 +210,17 @@ pub fn run() {
         })
         .invoke_handler({
             let main: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+                app::agent::agent_snapshot,
+                #[cfg(target_os = "macos")]
+                agent_cli_link::install_cli_link,
+                app::agent::theme::agent_theme_claim,
+                app::agent::agent_desktop_finish,
+                app::agent::canvas::agent_canvas_claim,
+                app::agent::agent_edit,
+                app::agent::agent_copy_preview,
+                app::agent::agent_decide,
+                app::agent::remote::agent_respond,
+                app::agent::remote::project::agent_task_control,
                 vnc::choose_default_vnc,
                 vnc::is_default_vnc,
                 app::snapshot,
@@ -210,6 +234,8 @@ pub fn run() {
                 app::file_api::file_resolve_conflict,
                 app::file_api::file_disconnect,
                 app::file_api::file_mutate,
+                app::file_api::file_delete_remote,
+                app::file_api::file_cancel_delete,
                 app::file_api::file_pick,
                 app::file_api::file_reveal,
                 app::file_api::file_open_target,
@@ -221,10 +247,19 @@ pub fn run() {
                 saved_commands::change_saved_terminal_command,
                 app::terminal_api::terminal_sessions,
                 app::terminal_api::open_terminal,
+                app::agent::remote::pty::take_over_agent_terminal,
+                app::agent::remote::pty::delegate_terminal,
+                app::agent::remote::pty::share_local_terminal_history,
+                app::agent::remote::pty::switch_agent_terminal_input,
+                app::agent::remote::pty::agent_terminal_desktop_input,
+                app::agent::remote::pty::agent_terminal_draft,
                 app::terminal_api::open_local_terminal,
                 app::terminal_api::attach_terminal,
                 app::terminal_api::ack_terminal,
                 app::terminal_api::terminal_input,
+                app::terminal_api::record_terminal_command,
+                app::terminal_api::clear_terminal_commands,
+                app::terminal_api::set_active_terminal_panes,
                 app::terminal_api::resize_terminal,
                 app::terminal_api::local_terminal_foreground,
                 app::terminal_api::close_terminal,
@@ -234,6 +269,7 @@ pub fn run() {
                 app::command_api::set_service_execution,
                 app::command_api::preview_service_template,
                 app::command_api::preview_service_commands,
+                app::command_api::preview_service_deletion,
                 app::command_api::delete_service_profile,
                 app::command_api::delete_service_profiles,
                 app::command_api::command_runs,
@@ -312,6 +348,8 @@ pub fn run() {
                 app::file_api::file_resolve_conflict,
                 app::file_api::file_disconnect,
                 app::file_api::file_mutate,
+                app::file_api::file_delete_remote,
+                app::file_api::file_cancel_delete,
                 app::file_api::file_pick,
                 app::file_api::file_reveal,
                 app::file_api::file_open_target,
@@ -323,10 +361,19 @@ pub fn run() {
                 saved_commands::change_saved_terminal_command,
                 app::terminal_api::terminal_sessions,
                 app::terminal_api::open_terminal,
+                app::agent::remote::pty::take_over_agent_terminal,
+                app::agent::remote::pty::delegate_terminal,
+                app::agent::remote::pty::share_local_terminal_history,
+                app::agent::remote::pty::switch_agent_terminal_input,
+                app::agent::remote::pty::agent_terminal_desktop_input,
+                app::agent::remote::pty::agent_terminal_draft,
                 app::terminal_api::open_local_terminal,
                 app::terminal_api::attach_terminal,
                 app::terminal_api::ack_terminal,
                 app::terminal_api::terminal_input,
+                app::terminal_api::record_terminal_command,
+                app::terminal_api::clear_terminal_commands,
+                app::terminal_api::set_active_terminal_panes,
                 app::terminal_api::resize_terminal,
                 app::terminal_api::local_terminal_foreground,
                 app::terminal_api::close_terminal,
@@ -335,6 +382,9 @@ pub fn run() {
                 vnc::vnc_window_action,
                 vnc::vnc_window_theme,
                 vnc::vnc_endpoint,
+                vnc::tabs::vnc_watch_tabs,
+                vnc::tabs::vnc_select_tab,
+                vnc::tabs::vnc_close_tab,
                 vnc::vnc_begin,
                 vnc::vnc_next,
                 vnc::vnc_input,

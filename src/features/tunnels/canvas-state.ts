@@ -1,4 +1,5 @@
 import { Position, type Node } from "@xyflow/react";
+import { serviceEndpointSide } from "./canvas-creation";
 import type { PortPlacement } from "./port-placement";
 
 // React Flow measures the outside face of a handle. On a lit wire the
@@ -37,6 +38,18 @@ export function localPortSide(
     : dx < 0
       ? Position.Left
       : Position.Right;
+}
+
+export function connectionPortSides(
+  local: { x: number; y: number },
+  host: { x: number; y: number },
+  placement: PortPlacement | undefined,
+) {
+  const automatic = localPortSide(local, host);
+  return {
+    local: placement?.side ?? automatic,
+    host: serviceEndpointSide(local.x, host.x),
+  };
 }
 
 export function localCardSize(ports: readonly LocalPort[]) {
@@ -150,17 +163,27 @@ export function canvasPortId(ruleId: string, type: "source" | "target") {
   return `${ruleId}-${type}`;
 }
 
-export function readCanvasLayout(value: string | null): Record<string, { x: number; y: number }> {
+export function readCanvasLayout(
+  value: string | null,
+): Record<string, { x: number; y: number }> {
   try {
     const saved = JSON.parse(value ?? "{}");
     if (!saved || typeof saved !== "object" || Array.isArray(saved)) return {};
-    return Object.fromEntries(Object.entries(saved).filter(
-      (entry): entry is [string, { x: number; y: number }] => {
-        const point = entry[1];
-        return !!point && typeof point === "object" &&
-          "x" in point && Number.isFinite(point.x) && "y" in point && Number.isFinite(point.y);
-      },
-    ));
+    return Object.fromEntries(
+      Object.entries(saved).filter(
+        (entry): entry is [string, { x: number; y: number }] => {
+          const point = entry[1];
+          return (
+            !!point &&
+            typeof point === "object" &&
+            "x" in point &&
+            Number.isFinite(point.x) &&
+            "y" in point &&
+            Number.isFinite(point.y)
+          );
+        },
+      ),
+    );
   } catch {
     return {};
   }

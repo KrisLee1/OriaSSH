@@ -1,9 +1,11 @@
-//! Each native desktop window owns one validated endpoint and one cancellable RFB session.
+//! The viewer window owns one cancellable RFB session per desktop tab.
 mod clipboard;
 mod frame;
 #[cfg(test)]
 mod protocol_tests;
 mod rfb;
+pub(crate) mod tabs;
+pub use tabs::Viewers;
 #[cfg(windows)]
 mod shared_buffer;
 #[cfg(test)]
@@ -11,16 +13,11 @@ mod tests;
 
 use crate::{
     model::{Host, Rule, ServiceProtocol, Snapshot},
+    native_message,
     service::DirectProtocol,
 };
 use serde::Deserialize;
-use std::{
-    collections::HashMap,
-    io,
-    net::IpAddr,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{io, net::IpAddr, sync::Arc, time::Duration};
 use tauri::{ipc::Response, AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tokio::{
     net::TcpStream,
@@ -36,7 +33,7 @@ pub struct Endpoint {
 }
 impl Endpoint {
     pub fn parse(value: &str) -> Result<Self, String> {
-        let bad = || "Invalid VNC address".to_owned();
+        let bad = || native_message::plain("vncInvalidAddress");
         if value.len() > 512 || value.chars().any(|c| c.is_whitespace() || c.is_control()) {
             return Err(bad());
         }
@@ -84,6 +81,12 @@ impl Endpoint {
     }
 }
 
+#[derive(Debug, PartialEq)]
+struct Binding {
+    key: Vec<u8>,
+    legacy: Option<Vec<u8>>,
+}
+
 enum Input {
     Password(Zeroizing<String>, bool),
     Wire(Vec<u8>),
@@ -107,6 +110,7 @@ struct Viewer {
     session: Option<Arc<Session>>,
 }
 
+#[derive(Clone)]
 pub(crate) enum SshContext {
     Forward(String),
     Direct(Option<String>),
@@ -152,41 +156,8 @@ impl SshContext {
     }
 }
 
-#[derive(Default)]
-pub struct Viewers(Mutex<HashMap<String, Viewer>>);
-impl Viewers {
-    pub fn stop(&self, label: &str) {
-        if let Some(s) = self
-            .0
-            .lock()
-            .unwrap()
-            .get_mut(label)
-            .and_then(|v| v.session.take())
-        {
-            s.cancel.cancel();
-        }
-    }
-    pub fn remove(&self, label: &str) {
-        if let Some(s) = self.0.lock().unwrap().remove(label).and_then(|v| v.session) {
-            s.cancel.cancel();
-        }
-    }
-    fn session(&self, label: &str, id: &str) -> Result<Arc<Session>, String> {
-        self.0
-            .lock()
-            .unwrap()
-            .get(label)
-            .and_then(|v| v.session.as_ref())
-            .filter(|s| s.id == id)
-            .cloned()
-            .ok_or_else(|| "VNC session closed".into())
-    }
-}
-
 pub fn open(app: &AppHandle, endpoint: Endpoint) -> Result<(), String> {
-    let snapshot = crate::app::state(app).snapshot();
-    let preferred = endpoint.workspace_host(&snapshot);
-    open_with_host(app, endpoint, preferred, SshContext::External)
+    open_with_host(app, endpoint, None, SshContext::External)
 }
 impl Endpoint {
     fn forwarded_service<'a>(
@@ -226,15 +197,6 @@ impl Endpoint {
         let host = runtime.host_snapshot.as_ref()?;
         let url = crate::service::forwarded_url(rule, host, runtime, DirectProtocol::Vnc).ok()?;
         (&Endpoint::parse(&url).ok()? == self).then_some(host)
-    }
-
-    fn forwards<'a>(&self, snapshot: &'a Snapshot) -> Vec<(&'a Rule, &'a Host)> {
-        snapshot
-            .rules
-            .iter()
-            .filter(|rule| rule.service_protocol == Some(ServiceProtocol::Vnc))
-            .filter_map(|rule| self.on_forward(snapshot, rule).map(|host| (rule, host)))
-            .collect()
     }
 
     fn display_forwards<'a>(&self, snapshot: &'a Snapshot) -> Vec<(&'a Rule, &'a Host)> {
@@ -295,9 +257,30 @@ impl Endpoint {
             None
         }
     }
-    fn credential_binding(&self, snapshot: &Snapshot) -> Vec<u8> {
-        let mut routes: Vec<_> = self
-            .forwards(snapshot)
+    fn credential_binding(
+        &self,
+        snapshot: &Snapshot,
+        context: &SshContext,
+    ) -> Result<Binding, String> {
+        let matches = match context {
+            SshContext::Forward(id) => {
+                let rule = snapshot
+                    .rules
+                    .iter()
+                    .find(|r| &r.id == id)
+                    .ok_or_else(|| crate::native_message::plain("startForward"))?;
+                let host = self
+                    .on_forward(snapshot, rule)
+                    .ok_or_else(|| crate::native_message::plain("serviceHostChanged"))?;
+                vec![(rule, host)]
+            }
+            _ => self.display_forwards(snapshot),
+        };
+        // Keep existing direct and fixed-port vault keys. An auto listener's
+        // ephemeral address is transport state, never the remote desktop identity.
+        let automatic = matches.len() == 1 && matches[0].0.bind_port == 0;
+        let known_legacy = automatic && matches[0].0.service_protocol == Some(ServiceProtocol::Vnc);
+        let mut routes: Vec<_> = matches
             .into_iter()
             .map(|(r, h)| {
                 (
@@ -310,8 +293,13 @@ impl Endpoint {
             })
             .collect();
         routes.sort();
-        serde_json::to_vec(&(self.address().to_ascii_lowercase(), routes))
-            .expect("VNC address and routes serialize")
+        let address = self.address().to_ascii_lowercase();
+        let encode =
+            |address: &str| serde_json::to_vec(&(address, &routes)).expect("VNC routes serialize");
+        Ok(Binding {
+            key: encode(if automatic { "auto" } else { &address }),
+            legacy: known_legacy.then(|| encode(&address)),
+        })
     }
 }
 fn open_with_host(
@@ -320,8 +308,20 @@ fn open_with_host(
     preferred: Option<String>,
     context: SshContext,
 ) -> Result<(), String> {
-    let label = format!("vnc-{}", uuid::Uuid::new_v4());
-    let title = format!("{} · VNC · OriaSSH", endpoint.address());
+    let snapshot = crate::app::state(app).snapshot();
+    let preferred = preferred.or_else(|| endpoint.workspace_host(&snapshot));
+    let context = match context {
+        SshContext::External => match endpoint.display_forwards(&snapshot).as_slice() {
+            [(rule, _)] => SshContext::Forward(rule.id.clone()),
+            _ => SshContext::External,
+        },
+        other => other,
+    };
+    let tab = tabs::Tab::new(endpoint, context, preferred, &snapshot)?;
+    app.state::<Viewers>().open(app, tab)
+}
+
+fn build_window(app: &AppHandle, label: &str) -> Result<(), String> {
     let mut config = app
         .config()
         .app
@@ -330,9 +330,9 @@ fn open_with_host(
         .find(|window| window.label == "main")
         .ok_or("Missing main window configuration")?
         .clone();
-    config.label = label.clone();
+    config.label = label.to_owned();
     config.url = WebviewUrl::App("index.html#vnc".into());
-    config.title = title;
+    config.title = "VNC · OriaSSH".into();
     config.visible = true;
     config.width = 1024.;
     config.height = 720.;
@@ -340,24 +340,11 @@ fn open_with_host(
     config.min_height = Some(320.);
     config.drag_drop_enabled = true;
     let builder = WebviewWindowBuilder::from_config(app, &config).map_err(|e| e.to_string())?;
-    let viewers = app.state::<Viewers>();
-    viewers.0.lock().unwrap().insert(
-        label.clone(),
-        Viewer {
-            endpoint,
-            context,
-            session: None,
-        },
-    );
     app.state::<crate::workspace::Workspaces>()
-        .reset(&label, false);
-    if let Some(host) = preferred {
-        crate::workspace::preferred(app, &label, host);
-    }
+        .reset(label, false);
     if let Err(e) = builder.build() {
         app.state::<crate::workspace::Workspaces>()
-            .reset(&label, true);
-        viewers.remove(&label);
+            .reset(label, true);
         return Err(e.to_string());
     }
     Ok(())
@@ -414,13 +401,7 @@ pub fn vnc_endpoint(
     window: WebviewWindow,
     viewers: tauri::State<'_, Viewers>,
 ) -> Result<String, String> {
-    viewers
-        .0
-        .lock()
-        .unwrap()
-        .get(window.label())
-        .map(|v| v.endpoint.address())
-        .ok_or_else(|| "Unknown VNC window".into())
+    viewers.active_endpoint(window.label())
 }
 
 #[derive(serde::Serialize)]
@@ -434,21 +415,18 @@ pub struct VncAttempt {
 pub fn vnc_begin(
     window: WebviewWindow,
     viewers: tauri::State<'_, Viewers>,
+    tab_id: String,
     skip_saved: Option<bool>,
 ) -> Result<VncAttempt, String> {
     let state = crate::app::state(window.app_handle());
     let snapshot = state.snapshot();
-    let mut all = viewers.0.lock().unwrap();
-    let view = all.get_mut(window.label()).ok_or("Unknown VNC window")?;
-    let credential = crate::credentials::SUPPORTED
-        .then(|| state.vnc_credential(&view.endpoint.credential_binding(&snapshot)));
-    let ssh_user =
-        view.context
-            .service_user(&view.endpoint, &snapshot, state.service_observations());
-    Ok(VncAttempt {
-        id: view.begin(credential, skip_saved.unwrap_or(false)),
-        ssh_user,
-    })
+    viewers.begin(
+        window.label(),
+        &tab_id,
+        &state,
+        &snapshot,
+        skip_saved.unwrap_or(false),
+    )
 }
 
 impl Viewer {
@@ -529,8 +507,8 @@ pub async fn vnc_next(
     let session = viewers.session(window.label(), &id)?;
     let mut output = session.output.lock().await;
     let packet = tokio::select! {
-        _=session.cancel.cancelled()=>return Err("VNC session closed".into()),
-        msg=output.recv()=>msg.ok_or("VNC disconnected")??,
+        _=session.cancel.cancelled()=>return Err(native_message::plain("vncSessionClosed")),
+        msg=output.recv()=>msg.ok_or_else(|| native_message::plain("vncSessionClosed"))??,
     };
     #[cfg(windows)]
     if shared == Some(true) && packet.len() >= 512 * 1024 && matches!(packet[0], 9 | 10) {
@@ -619,13 +597,13 @@ pub async fn vnc_input(
         }
     };
     if matches!(&input, Input::Clipboard { text, .. } if text.len() > clipboard::MAX_TEXT) {
-        return Err("Clipboard text exceeds 1 MiB".into());
+        return Err(native_message::plain("vncClipboardTooLarge"));
     }
     session
         .input
         .send(input)
         .await
-        .map_err(|_| "VNC session closed".into())
+        .map_err(|_| native_message::plain("vncSessionClosed"))
 }
 #[tauri::command]
 pub fn vnc_forget_password(
@@ -640,13 +618,7 @@ pub fn vnc_forget_password(
 }
 #[tauri::command]
 pub fn vnc_end(window: WebviewWindow, viewers: tauri::State<'_, Viewers>, id: String) {
-    let mut windows = viewers.0.lock().unwrap();
-    if let Some(session) = windows
-        .get_mut(window.label())
-        .and_then(|viewer| viewer.session.take_if(|session| session.id == id))
-    {
-        session.cancel.cancel();
-    }
+    viewers.end(window.label(), &id);
 }
 
 pub(crate) fn launch(
@@ -788,7 +760,7 @@ pub async fn choose_default_vnc(app: AppHandle) -> Result<(), String> {
         #[allow(deprecated)]
         app.shell()
             .open("ms-settings:defaultapps?registeredAppUser=OriaSSH", None)
-            .map_err(|e| e.to_string())
+            .map_err(|error| default_client_failed(error.to_string()))
     }
     #[cfg(target_os = "macos")]
     {
@@ -797,8 +769,16 @@ pub async fn choose_default_vnc(app: AppHandle) -> Result<(), String> {
     #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = app;
-        Err("Unsupported platform".into())
+        Err(native_message::plain("vncDefaultClientUnsupported"))
     }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn default_client_failed(detail: String) -> String {
+    native_message::message(
+        "vncDefaultClientFailed",
+        serde_json::json!({ "detail": detail }),
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -814,7 +794,7 @@ async fn choose_macos_handler(app: &AppHandle) -> Result<(), String> {
     if objc2::available!(macos = 12.0) {
         let (send, receive) = tokio::sync::oneshot::channel();
         {
-            let send = Mutex::new(Some(send));
+            let send = std::sync::Mutex::new(Some(send));
             let completed = block2::RcBlock::new(move |error: *mut NSError| {
                 // AppKit owns the optional NSError for the duration of the callback.
                 let result = unsafe { error.as_ref() }
@@ -831,7 +811,10 @@ async fn choose_macos_handler(app: &AppHandle) -> Result<(), String> {
                     Some(&completed),
                 );
         }
-        return receive.await.map_err(|e| e.to_string())?;
+        return receive
+            .await
+            .map_err(|error| default_client_failed(error.to_string()))?
+            .map_err(default_client_failed);
     }
 
     // macOS 11 predates the URL-based NSWorkspace setter.
@@ -851,6 +834,6 @@ async fn choose_macos_handler(app: &AppHandle) -> Result<(), String> {
     if result == 0 {
         Ok(())
     } else {
-        Err(format!("Launch Services error {result}"))
+        Err(default_client_failed(format!("Launch Services ({result})")))
     }
 }

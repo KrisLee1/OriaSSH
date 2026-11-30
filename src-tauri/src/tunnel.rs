@@ -182,7 +182,11 @@ pub async fn run_with_password_observer(
             String::new(),
         ),
         Err(e) => {
-            runtime.lock().unwrap().error_kind = Some(e.kind);
+            {
+                let mut r = runtime.lock().unwrap();
+                r.error_kind = Some(e.kind);
+                r.auth_host_id = e.auth_host_id;
+            }
             update(&runtime, &notify, "failed", e.message);
         }
     }
@@ -190,6 +194,7 @@ pub async fn run_with_password_observer(
 pub(crate) struct Failure {
     pub(crate) kind: FailureKind,
     pub(crate) credentials_required: bool,
+    pub(crate) auth_host_id: Option<String>,
     message: String,
 }
 impl Failure {
@@ -197,6 +202,7 @@ impl Failure {
         Self {
             kind,
             credentials_required: false,
+            auth_host_id: None,
             message: message.into(),
         }
     }
@@ -626,6 +632,7 @@ pub(crate) async fn connect(
                     FailureKind::Authentication,
                     crate::native_message::plain("authFailed"),
                 );
+                failure.auth_host_id = Some(host.id.clone());
                 failure.credentials_required = missing_secret
                     && crate::native_message::key(&error).as_deref() == Some("authFailed");
                 return Err(failure);

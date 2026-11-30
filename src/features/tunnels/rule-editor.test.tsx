@@ -2,7 +2,8 @@ import { describe, it, expect } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import i18n from "@/i18n";
 import { RuleEditor } from "./rule-editor";
-import { emptyRule, emptyHost, networkChanged, rulePath } from "./rule-model";
+import { emptyRule, emptyHost, networkChanged } from "./rule-model";
+import { EndpointRoute } from "./endpoint-card";
 import type { Rule } from "@/types";
 import { newService } from "@/features/commands/command-model";
 
@@ -88,10 +89,6 @@ describe("forward composition and semantics", () => {
     expect(html).toContain(text("selectHostSearch"));
     expect(html).toContain('role="combobox"');
     expect(html).toContain(text("addHost"));
-    expect(html).not.toContain(text("manageHosts"));
-    expect(html.indexOf(text("forwardType"))).toBeGreaterThan(
-      html.indexOf(text("manageHosts")),
-    );
     expect(html).not.toContain(text("user"));
     expect(html).not.toContain(text("identity"));
     expect(html).toContain("disabled");
@@ -112,8 +109,7 @@ describe("forward composition and semantics", () => {
     expect(html.indexOf(text("addHost"))).toBeLessThan(
       html.indexOf(text("selectHostSearch")),
     );
-    expect(html).not.toContain(text("manageHosts"));
-    expect(html).not.toContain(i18n.t("manageServices", { ns: "commands" }));
+    expect(html).not.toMatch(/Manage services|管理服务/);
     expect(html).toContain("field-heading-actions");
   });
   it("renders R endpoints on the correct machine and D without fixed target controls", () => {
@@ -187,15 +183,20 @@ describe("forward composition and semantics", () => {
       bindPort: 15432,
       targetHost: "::1",
     };
-    expect(rulePath(rule, "ssh", "local")).toContain(
-      "ssh [::1]:15432 → local [::1]:5432",
+    const renderRoute = (kind: Rule["kind"]) => renderToStaticMarkup(
+      <EndpointRoute route={{ ...rule, kind }} hostName="ssh-fixture" />,
     );
-    expect(rulePath({ ...rule, kind: "L" }, "ssh", "local")).toBe(
-      "local [::1]:15432 → ssh [::1]:5432",
-    );
-    expect(rulePath({ ...rule, kind: "D" }, "ssh", "local")).toBe(
-      "local SOCKS5 [::1]:15432 → ssh (DNS / TCP)",
-    );
+    const source = (html: string, name: string) =>
+      html.indexOf(`title="${name}"`);
+    const remote = renderRoute("R");
+    expect(source(remote, "ssh-fixture")).toBeLessThan(source(remote, text("local")));
+    expect(remote).toContain('title="[::1]:15432"');
+    expect(remote).toContain('title="[::1]:5432"');
+    const local = renderRoute("L");
+    expect(source(local, text("local"))).toBeLessThan(source(local, "ssh-fixture"));
+    const dynamic = renderRoute("D");
+    expect(dynamic).toContain(text("socksExit"));
+    expect(dynamic).not.toContain('title="[::1]:5432"');
     expect(networkChanged(rule, { ...rule, name: "renamed" })).toBe(false);
     expect(networkChanged(rule, { ...rule, autoConnect: true })).toBe(false);
     expect(networkChanged(rule, { ...rule, color: "#7c3aed" })).toBe(false);

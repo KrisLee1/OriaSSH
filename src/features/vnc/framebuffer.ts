@@ -7,6 +7,12 @@ export const UPDATE_END = 10;
 
 type Damage = { left: number; top: number; right: number; bottom: number };
 
+export class VncFrameError extends Error {
+  constructor(readonly key: "canvasError" | "rectangleError") {
+    super(key);
+  }
+}
+
 export class VncFramebuffer {
   private source = document.createElement("canvas");
   private image?: ImageData;
@@ -22,12 +28,11 @@ export class VncFramebuffer {
 
   constructor(
     private screen: HTMLCanvasElement,
-    canvasError: string,
     private mode: RenderMode,
   ) {
     const pixels = this.source.getContext("2d", { alpha: false });
     const display = screen.getContext("2d", { alpha: false });
-    if (!pixels || !display) throw Error(canvasError);
+    if (!pixels || !display) throw new VncFrameError("canvasError");
     this.pixels = pixels;
     this.display = display;
     this.observer = new ResizeObserver(([entry]) => {
@@ -173,7 +178,7 @@ export class VncFramebuffer {
         }
         offset += 4;
       } else {
-        throw Error("Invalid VNC rectangle");
+        throw new VncFrameError("rectangleError");
       }
       if (this.damage) {
         this.damage.left = Math.min(this.damage.left, x);

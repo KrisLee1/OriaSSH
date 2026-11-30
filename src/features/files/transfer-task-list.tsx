@@ -11,6 +11,7 @@ import {
   HardDrive,
   Server,
   Upload,
+  Trash2,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -126,11 +127,13 @@ export function TransferTaskList({
             ? group.host.remote
               ? Server
               : HardDrive
-            : group.direction === "upload"
-              ? Upload
-              : group.direction === "download"
-                ? Download
-                : ArrowRightLeft;
+            : group.direction === "delete"
+              ? Trash2
+              : group.direction === "upload"
+                ? Upload
+                : group.direction === "download"
+                  ? Download
+                  : ArrowRightLeft;
           const firstIndex = items[0].index - rows[items[0].index].indexInGroup;
           const top = group.time ? list.measurementsCache[firstIndex].start : 0;
           const bounds = group.time

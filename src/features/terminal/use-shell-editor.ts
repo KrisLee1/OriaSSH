@@ -43,9 +43,11 @@ export function useShellEditor(
   id: string,
   active: boolean,
   error: (key: string) => void,
+  onCompleted?: (block: CommandBlock, native: boolean) => void,
 ) {
   const [prompt, setPrompt] = useState<Prompt | null>(null);
   const [editing, setEditing] = useState(false);
+  const [nativePrompt, setNativePrompt] = useState(false);
   const [blocks, setBlocks] = useState<ArchivedBlock[]>([]);
   const [running, setRunning] = useState<CommandBlock | null>(null);
   const [history, setHistory] = useState<string[]>([]);
@@ -57,6 +59,7 @@ export function useShellEditor(
   const editorInput = useRef<HTMLTextAreaElement>(null);
   const send = useRef<((text: string) => boolean) | null>(null);
   const sequence = useRef(0);
+  const nativeCommand = useRef<string | undefined>(undefined);
   const completedScreen = useRef<ReturnType<typeof captureOutput> | null>(null);
   const state = useRef<{
     prompt: Prompt | null;
@@ -125,13 +128,14 @@ export function useShellEditor(
       completedScreen.current = captureOutput(term);
       return true;
     }
-    const powershell = kind === "readyPowerShell";
+    const native = kind === "nativePrompt" || kind === "nativePowerShell";
+    const powershell = kind === "readyPowerShell" || kind === "nativePowerShell";
     if (
       fields.length >= 3 &&
       ((powershell &&
-        endRow !== undefined &&
+        (native || endRow !== undefined) &&
         /^(?:[^\\/:]+:[\\/]|\\\\[^\\]+\\[^\\]+)/u.test(fields[0])) ||
-        (kind === "ready" && fields[0].startsWith("/")))
+        ((native || kind === "ready") && fields[0].startsWith("/")))
     ) {
       cancelPending();
       const old = state.current.block;
@@ -143,10 +147,11 @@ export function useShellEditor(
         const done = old || {
           ...(state.current.prompt || { cwd: fields[0], home: fields[1] }),
           id: ++sequence.current,
-          command: "",
+          command: native && state.current.prompt ? (nativeCommand.current ?? "") : "",
           output: "",
         };
-        const body = powershell ? output : commandOutput(done.command, output);
+        const body = native && done.command && output.startsWith((powershell ? "> " : "$ ") + done.command) ? output.slice(done.command.length + 2).replace(/^\n/, "") :
+          powershell ? output : commandOutput(done.command, output);
         const skip = output.length - body.length;
         const block = {
           ...done,
@@ -161,15 +166,18 @@ export function useShellEditor(
                 }))
             : runs,
         };
+        if (block.command) onCompleted?.(block, native && !old);
         setBlocks((list) => retainBlocks(list, block));
-        if (old?.command && fields[2] === "1")
+        const admitted = native ? nativeCommand.current : old?.command;
+        if (admitted && fields[2] === "1")
           setHistory((list) =>
-            [old.command, ...list.filter((item) => item !== old.command)].slice(
+            [admitted, ...list.filter((item) => item !== admitted)].slice(
               0,
               500,
             ),
           );
       }
+      nativeCommand.current = undefined;
       const next = {
         cwd: fields[0],
         home: fields[1],
@@ -177,10 +185,11 @@ export function useShellEditor(
         completionProfile: completionProfile(powershell, fields[7], fields[8]),
         environments: environmentNames(fields.slice(3, powershell ? 6 : 7)),
       };
-      state.current = { prompt: next, editing: true, block: null };
+      state.current = { prompt: next, editing: !native, block: null };
+      setNativePrompt(native);
       setPrompt(next);
       setRunning(null);
-      setEditing(true);
+      setEditing(!native);
     } else if (kind === "history" && revision === 0 && state.current.editing) {
       setHistory((list) =>
         [...new Set([...list, ...fields.filter(Boolean)])].slice(0, 500),
@@ -241,6 +250,8 @@ export function useShellEditor(
   }, []);
   return {
     prompt,
+    nativePrompt,
+    nativeCommand,
     editing,
     blocks,
     running,

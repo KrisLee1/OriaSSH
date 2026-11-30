@@ -75,6 +75,12 @@ it("copies only output, preserving repeated command-like lines and truncated scr
   expect(commandOutput("pwd", "$ pwd\n$ pwd\n/tmp")).toBe("$ pwd\n/tmp");
   expect(commandOutput("true", "$ true")).toBe("");
   expect(commandOutput("pwd", "  indented\n/tmp")).toBe("  indented\n/tmp");
+  const pipeline = "printf 'first' |\n  cat";
+  for (const prompt of ["", "> ", "pipe> "])
+    expect(commandOutput(pipeline, "$ printf 'first' |\n" + prompt + "  cat\nfirst")).toBe("first");
+  expect(commandOutput(pipeline, "$printf 'first' ||\n  cat\nfirst")).toBe("first");
+  const unrelated = "$ printf 'first' |\nother output\nfirst";
+  expect(commandOutput(pipeline, unrelated)).toBe(unrelated);
 });
 
 it("keeps successive large output blocks and evicts whole older records at the transcript limit", () => {

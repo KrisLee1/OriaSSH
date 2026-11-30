@@ -139,6 +139,10 @@
   overflow: hidden;
   min-height: 1.45em;
 }
+.shell-agent-draft-fallback {
+  font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  padding-block: 4px;
+}
 .shell-mirror {
   position: absolute;
   inset: 0;
@@ -327,6 +331,35 @@
   position: sticky;
   top: 0;
 }
+/* xterm paints a DOM slider. Keep its full drag target and scroll geometry. */
+.shell-terminal-grid .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider {
+  background: transparent;
+}
+.shell-terminal-grid .scrollbar.vertical > .slider::after {
+  content: "";
+  position: absolute;
+  inset-block: 2px;
+  inset-inline-end: 2px;
+  width: 4px;
+  border-radius: 999px;
+  background-color: var(--scrollbar-thumb);
+  pointer-events: none;
+}
+.shell-terminal-grid .scrollbar.vertical > .slider:hover::after {
+  background-color: var(--scrollbar-thumb-hover);
+}
+.shell-terminal-grid .scrollbar.vertical > .slider.active::after {
+  background-color: var(--scrollbar-thumb-active);
+}
+@media (forced-colors: active) {
+  .shell-terminal-grid .scrollbar.vertical > .slider::after {
+    forced-color-adjust: none;
+    --scrollbar-thumb: CanvasText;
+    --scrollbar-thumb-hover: Highlight;
+    --scrollbar-thumb-active: Highlight;
+  }
+}
+
 .shell-current-block[data-live-output] .xterm .scrollbar.vertical {
   display: none;
 }
@@ -364,7 +397,13 @@
   color: var(--oria-color-muted-fg);
   user-select: text;
 }
+.shell-block pre.shell-command,
+.shell-current-block pre.shell-command,
+.shell-heading pre.shell-summary {
+  font-weight: 700;
+}
 [data-output-folded] > .scroll-fade {
+  overflow-anchor: none;
   --scroll-fade-t-size: 16px;
   --scroll-fade-b-size: 16px;
   --scroll-fade-reveal: 24px;
@@ -380,4 +419,67 @@
   width: 100%;
   visibility: hidden;
   pointer-events: none;
+}
+
+.xterm-rows > [data-sudo-prompt] > span {
+  opacity: 0;
+}
+.shell-sudo-prompt:not([hidden]) {
+  position: absolute;
+  inset-inline-start: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  overflow: hidden;
+  box-sizing: border-box;
+  color: var(--oria-color-fg);
+  font: 12px/1 system-ui, sans-serif;
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
+}
+.shell-sudo-prompt svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  color: var(--oria-color-muted-fg);
+}
+.shell-sudo-prompt bdi {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font: 600 13px/1 ui-monospace, Menlo, Consolas, monospace;
+}
+.shell-sudo-entry {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  border-inline-start: 1px solid color-mix(in srgb, var(--oria-color-muted-fg) 55%, transparent);
+  padding-inline-start: 6px;
+}
+.shell-sudo-prompt bdi:empty {
+  display: none;
+}
+.shell-sudo-prompt bdi:empty + .shell-sudo-entry {
+  border-inline-start: 0;
+  padding-inline-start: 0;
+}
+.shell-sudo-entry > span {
+  color: var(--oria-color-muted-fg);
+}
+.shell-sudo-entry > i {
+  min-width: 0;
+  overflow: hidden;
+  font: 12px/1 ui-monospace, Menlo, Consolas, monospace;
+  letter-spacing: 1px;
+}
+.xterm.focus .shell-sudo-entry::after {
+  content: "";
+  flex: none;
+  width: 1px;
+  height: 12px;
+  margin-inline-start: 2px;
+  background: currentColor;
 }

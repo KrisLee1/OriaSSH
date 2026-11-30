@@ -1,4 +1,5 @@
 //! Bounded filesystem access. Remote paths never pass through a local shell.
+use futures_util::{stream, StreamExt};
 use russh_sftp::{
     client::{error::Error, RawSftpSession},
     protocol::{FileAttributes, OpenFlags, StatusCode},
@@ -6,6 +7,7 @@ use russh_sftp::{
 use serde::{Deserialize, Serialize};
 use std::{path::Path, sync::Arc};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_util::sync::CancellationToken;
 pub type Result<T> = std::result::Result<T, String>;
 pub fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -629,14 +631,28 @@ pub enum Reader {
 }
 // READ and a WRITE of identical bytes to the same exclusive temporary handle and
 // offset are replay-safe. Never apply this policy to rename/remove/open/create.
-async fn retry_timeout<T, F, Fut>(mut operation: F) -> std::result::Result<T, Error>
+async fn retry_timeout<T, F, Fut>(
+    mut operation: F,
+    stop_retrying: Option<&CancellationToken>,
+) -> std::result::Result<T, Error>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = std::result::Result<T, Error>>,
 {
     for delay in [1, 3, 10] {
         match operation().await {
-            Err(Error::Timeout) => tokio::time::sleep(std::time::Duration::from_secs(delay)).await,
+            Err(Error::Timeout) => {
+                let wait = tokio::time::sleep(std::time::Duration::from_secs(delay));
+                if let Some(stop) = stop_retrying {
+                    tokio::select! {
+                        biased;
+                        _ = stop.cancelled() => return Err(Error::Timeout),
+                        _ = wait => {},
+                    }
+                } else {
+                    wait.await;
+                }
+            }
             result => return result,
         }
     }
@@ -656,7 +672,7 @@ impl Reader {
             }
             Self::Remote(r, h) => {
                 let len = remaining.min(r.read_size.into()) as u32;
-                match retry_timeout(|| r.raw.read(h.clone(), offset, len)).await {
+                match retry_timeout(|| r.raw.read(h.clone(), offset, len), None).await {
                     Ok(d) if d.data.len() <= len as usize => Ok(d.data),
                     Ok(_) => Err("SFTP READ returned more data than requested".into()),
                     Err(Error::Status(s)) if s.status_code == StatusCode::Eof => Ok(vec![]),
@@ -671,19 +687,135 @@ impl Reader {
         }
         Ok(())
     }
+
+    async fn transfer_chunk(&mut self, offset: u64, length: u64) -> Result<Vec<u8>> {
+        let bytes = self.read_at_most(offset, length).await?;
+        if bytes.is_empty() {
+            return Err("sourceChanged".into());
+        }
+        Ok(bytes)
+    }
 }
 pub enum Writer {
     Local(tokio::fs::File),
     Remote(Arc<Remote>, Vec<u8>),
 }
+
+async fn write_remote(
+    session: &RawSftpSession,
+    handle: &[u8],
+    offset: u64,
+    bytes: Vec<u8>,
+    stop_retrying: Option<&CancellationToken>,
+) -> Result<()> {
+    if stop_retrying.is_some_and(CancellationToken::is_cancelled) {
+        return Err("cancelled".into());
+    }
+    retry_timeout(
+        || session.write(handle, offset, bytes.clone()),
+        stop_retrying,
+    )
+    .await
+    .map(|_| ())
+    .map_err(err)
+}
+
+// Bound the amount of outstanding data to 256 KiB per transferring file.
+const REMOTE_WRITE_WINDOW: usize = 8;
+const REMOTE_WRITE_CHUNK: u64 = 32 * 1024;
+
+async fn copy_to_remote(
+    session: &RawSftpSession,
+    handle: &[u8],
+    reader: &mut Reader,
+    size: u64,
+    cancel: &CancellationToken,
+    mut confirmed: impl FnMut(u64),
+) -> Result<()> {
+    // Keep a single source read alive while earlier writes await acknowledgement.
+    let mut chunks = Box::pin(stream::try_unfold(
+        (reader, 0),
+        |(reader, offset)| async move {
+            if offset == size {
+                return Ok(None);
+            }
+            let bytes = reader
+                .transfer_chunk(offset, (size - offset).min(REMOTE_WRITE_CHUNK))
+                .await?;
+            let next = offset + bytes.len() as u64;
+            Ok(Some(((offset, bytes), (reader, next))))
+        },
+    ));
+    let stop_retrying = cancel.child_token();
+    let mut pending = stream::FuturesUnordered::new();
+    let mut read_done = false;
+    let outcome = loop {
+        if read_done && pending.is_empty() {
+            break Ok(());
+        }
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => break Err("cancelled".into()),
+            Some(reply) = pending.next() => match reply {
+                Ok(len) => confirmed(len),
+                Err(error) => break Err(error),
+            },
+            chunk = chunks.next(), if !read_done && pending.len() < REMOTE_WRITE_WINDOW => {
+                match chunk {
+                    Some(Ok((offset, bytes))) => {
+                        let stop_retrying = &stop_retrying;
+                        pending.push(async move {
+                            let len = bytes.len() as u64;
+                            write_remote(session, handle, offset, bytes, Some(stop_retrying)).await?;
+                            Ok(len)
+                        });
+                    }
+                    Some(Err(error)) => break Err(error),
+                    None => read_done = true,
+                }
+            }
+        }
+    };
+    drop(chunks);
+    // Drain submitted writes before closing the handle or removing the temporary file.
+    stop_retrying.cancel();
+    while pending.next().await.is_some() {}
+    outcome
+}
+
 impl Writer {
     pub async fn write(&mut self, offset: u64, b: Vec<u8>) -> Result<()> {
         match self {
             Self::Local(f) => f.write_all(&b).await.map_err(err),
-            Self::Remote(r, h) => retry_timeout(|| r.raw.write(h.clone(), offset, b.clone()))
-                .await
-                .map(|_| ())
-                .map_err(err),
+            Self::Remote(r, h) => write_remote(&r.raw, h, offset, b, None).await,
+        }
+    }
+
+    pub(super) async fn copy_from(
+        &mut self,
+        reader: &mut Reader,
+        size: u64,
+        cancel: &CancellationToken,
+        mut confirmed: impl FnMut(u64),
+    ) -> Result<()> {
+        match self {
+            Self::Remote(remote, handle) => {
+                copy_to_remote(&remote.raw, handle, reader, size, cancel, confirmed).await
+            }
+            Self::Local(file) => {
+                let mut offset = 0;
+                while offset < size {
+                    let bytes =
+                        super::cancellable(cancel, reader.transfer_chunk(offset, size - offset))
+                            .await?;
+                    super::cancellable(cancel, async { file.write_all(&bytes).await.map_err(err) })
+                        .await?;
+                    let len = bytes.len() as u64;
+                    offset += len;
+                    confirmed(len);
+                }
+                Ok(())
+            }
         }
     }
     pub async fn close(mut self) -> Result<()> {
@@ -706,6 +838,137 @@ impl Writer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use russh_sftp::protocol::{Handle, Packet, Status, Version, Write};
+    use std::time::Duration;
+    use tokio::io::DuplexStream;
+
+    async fn read_packet(stream: &mut DuplexStream) -> Packet {
+        let len = stream.read_u32().await.unwrap() as usize;
+        assert!(len <= REMOTE_WRITE_CHUNK as usize + 128);
+        let mut bytes = vec![0; len];
+        stream.read_exact(&mut bytes).await.unwrap();
+        Packet::try_from(&mut bytes.into()).unwrap()
+    }
+
+    async fn reply(stream: &mut DuplexStream, kind: u8, payload: &impl Serialize) {
+        let bytes = russh_sftp::ser::to_bytes(payload).unwrap();
+        stream.write_u32(bytes.len() as u32 + 1).await.unwrap();
+        stream.write_u8(kind).await.unwrap();
+        stream.write_all(&bytes).await.unwrap();
+    }
+
+    async fn read_write(stream: &mut DuplexStream) -> Write {
+        let Packet::Write(write) = read_packet(stream).await else {
+            panic!("expected an SFTP write");
+        };
+        write
+    }
+
+    async fn acknowledge(stream: &mut DuplexStream, id: u32) {
+        reply(
+            stream,
+            101, // SSH_FXP_STATUS
+            &Status {
+                id,
+                status_code: StatusCode::Ok,
+                error_message: String::new(),
+                language_tag: String::new(),
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn sftp_write_window_bounds_unconfirmed_requests_and_drains_on_cancel() {
+        let chunk = REMOTE_WRITE_CHUNK as usize;
+        let data: Vec<_> = (0..REMOTE_WRITE_WINDOW * chunk + 1)
+            .map(|index| (index % 251) as u8)
+            .collect();
+        let source = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(source.path(), &data).unwrap();
+
+        for abort in [false, true] {
+            let (client, mut server) = tokio::io::duplex(chunk * 2);
+            let session = RawSftpSession::new(client);
+            let cancel = CancellationToken::new();
+            let upload = async {
+                session.init().await.unwrap();
+                let handle = session
+                    .open("file", OpenFlags::WRITE, FileAttributes::default())
+                    .await
+                    .unwrap()
+                    .handle;
+                let mut reader = Reader::Local(tokio::fs::File::open(source.path()).await.unwrap());
+                let mut confirmed = 0;
+                let result = copy_to_remote(
+                    &session,
+                    &handle,
+                    &mut reader,
+                    data.len() as u64,
+                    &cancel,
+                    |len| confirmed += len,
+                )
+                .await;
+                if abort {
+                    assert_eq!(result.unwrap_err(), "cancelled");
+                    assert_eq!(confirmed, 0);
+                } else {
+                    result.unwrap();
+                    assert_eq!(confirmed, data.len() as u64);
+                }
+                session.close(handle).await.unwrap();
+            };
+            let peer = async {
+                assert!(matches!(read_packet(&mut server).await, Packet::Init(_)));
+                reply(&mut server, 2, &Version::new()).await; // SSH_FXP_VERSION
+                let Packet::Open(open) = read_packet(&mut server).await else {
+                    panic!("expected an SFTP open");
+                };
+                reply(
+                    &mut server,
+                    102,
+                    &Handle {
+                        id: open.id,
+                        handle: b"file".to_vec(),
+                    },
+                )
+                .await; // SSH_FXP_HANDLE
+                let mut requests = Vec::new();
+                for index in 0..REMOTE_WRITE_WINDOW {
+                    let write = read_write(&mut server).await;
+                    assert_eq!(write.offset, (index * chunk) as u64);
+                    assert_eq!(write.data, data[index * chunk..(index + 1) * chunk]);
+                    requests.push(write.id);
+                }
+                if abort {
+                    cancel.cancel();
+                }
+                // The window is full. Neither a ninth write nor a premature close can arrive.
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(20), server.read_u8())
+                        .await
+                        .is_err()
+                );
+                for id in requests.into_iter().rev() {
+                    acknowledge(&mut server, id).await;
+                }
+                if !abort {
+                    let tail = read_write(&mut server).await;
+                    assert_eq!(tail.offset, (data.len() - 1) as u64);
+                    assert_eq!(tail.data, data[data.len() - 1..]);
+                    acknowledge(&mut server, tail.id).await;
+                }
+                let Packet::Close(close) = read_packet(&mut server).await else {
+                    panic!("expected handle close after the submitted writes");
+                };
+                acknowledge(&mut server, close.id).await;
+            };
+            tokio::time::timeout(Duration::from_secs(3), async { tokio::join!(upload, peer) })
+                .await
+                .unwrap();
+        }
+    }
+
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn macos_hidden_flags_permissions_and_links_use_native_metadata() {

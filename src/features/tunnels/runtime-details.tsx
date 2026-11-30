@@ -37,7 +37,9 @@ export function RuntimeDetails({
   ) ? formatNativeMessage(runtime.message) : undefined;
 
   const traffic = (total: number, perSecond?: number) =>
-    listening && perSecond !== undefined ? `${bytes(total)} · ${rate(perSecond)}` : bytes(total);
+    listening && perSecond !== undefined
+      ? `${bytes(total)} · ${rate(perSecond, t("unitSeconds"))}`
+      : bytes(total);
   const metrics = [
     { label: "sessionTime", value: duration(runtime?.uptimeSecs, [
       t("unitDays"), t("unitHours"), t("unitMinutes"), t("unitSeconds"),

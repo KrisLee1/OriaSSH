@@ -1,0 +1,704 @@
+{
+  "color.bg": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.fg": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.surface": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.surface.fg": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.surface.raised": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.surface.raised.fg": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.overlay": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.overlay.fg": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.primary": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.primary.fg": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.primary.hover": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.primary.active": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.secondary": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.secondary.fg": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.secondary.hover": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.secondary.active": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.muted": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.muted.fg": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.accent": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.accent.fg": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.danger": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.danger.fg": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.success": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.success.fg": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.warning": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.warning.fg": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.info": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.info.fg": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.border": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.border.strong": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.input": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.ring": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.selection": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.selection.fg": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.scrim": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.chart.1": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.chart.2": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.chart.3": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.chart.4": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.chart.5": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.chart.6": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.chart.7": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "color.chart.8": {
+    "type": "color",
+    "required": true,
+    "description": "Semantic color token."
+  },
+  "font.sans": {
+    "type": "fontFamily",
+    "required": true,
+    "description": "Font family list."
+  },
+  "font.serif": {
+    "type": "fontFamily",
+    "required": true,
+    "description": "Font family list."
+  },
+  "font.mono": {
+    "type": "fontFamily",
+    "required": true,
+    "description": "Font family list."
+  },
+  "font.display": {
+    "type": "fontFamily",
+    "required": true,
+    "description": "Font family list."
+  },
+  "font.weight.thin": {
+    "type": "fontWeight",
+    "required": true,
+    "description": "Font weight."
+  },
+  "font.weight.extralight": {
+    "type": "fontWeight",
+    "required": true,
+    "description": "Font weight."
+  },
+  "font.weight.light": {
+    "type": "fontWeight",
+    "required": true,
+    "description": "Font weight."
+  },
+  "font.weight.normal": {
+    "type": "fontWeight",
+    "required": true,
+    "description": "Font weight."
+  },
+  "font.weight.medium": {
+    "type": "fontWeight",
+    "required": true,
+    "description": "Font weight."
+  },
+  "font.weight.semibold": {
+    "type": "fontWeight",
+    "required": true,
+    "description": "Font weight."
+  },
+  "font.weight.bold": {
+    "type": "fontWeight",
+    "required": true,
+    "description": "Font weight."
+  },
+  "font.weight.extrabold": {
+    "type": "fontWeight",
+    "required": true,
+    "description": "Font weight."
+  },
+  "font.weight.black": {
+    "type": "fontWeight",
+    "required": true,
+    "description": "Font weight."
+  },
+  "text.xs": {
+    "type": "dimension",
+    "required": true,
+    "description": "Text size."
+  },
+  "text.sm": {
+    "type": "dimension",
+    "required": true,
+    "description": "Text size."
+  },
+  "text.md": {
+    "type": "dimension",
+    "required": true,
+    "description": "Text size."
+  },
+  "text.lg": {
+    "type": "dimension",
+    "required": true,
+    "description": "Text size."
+  },
+  "text.xl": {
+    "type": "dimension",
+    "required": true,
+    "description": "Text size."
+  },
+  "text.2xl": {
+    "type": "dimension",
+    "required": true,
+    "description": "Text size."
+  },
+  "text.3xl": {
+    "type": "dimension",
+    "required": true,
+    "description": "Text size."
+  },
+  "text.4xl": {
+    "type": "dimension",
+    "required": true,
+    "description": "Text size."
+  },
+  "text.5xl": {
+    "type": "dimension",
+    "required": true,
+    "description": "Text size."
+  },
+  "text.6xl": {
+    "type": "dimension",
+    "required": true,
+    "description": "Text size."
+  },
+  "text.7xl": {
+    "type": "dimension",
+    "required": true,
+    "description": "Text size."
+  },
+  "text.8xl": {
+    "type": "dimension",
+    "required": true,
+    "description": "Text size."
+  },
+  "text.9xl": {
+    "type": "dimension",
+    "required": true,
+    "description": "Text size."
+  },
+  "leading.tight": {
+    "type": "number",
+    "required": true,
+    "description": "Unitless line height."
+  },
+  "leading.snug": {
+    "type": "number",
+    "required": true,
+    "description": "Unitless line height."
+  },
+  "leading.normal": {
+    "type": "number",
+    "required": true,
+    "description": "Unitless line height."
+  },
+  "leading.relaxed": {
+    "type": "number",
+    "required": true,
+    "description": "Unitless line height."
+  },
+  "leading.loose": {
+    "type": "number",
+    "required": true,
+    "description": "Unitless line height."
+  },
+  "tracking.tighter": {
+    "type": "dimension",
+    "required": true,
+    "description": "Letter spacing."
+  },
+  "tracking.tight": {
+    "type": "dimension",
+    "required": true,
+    "description": "Letter spacing."
+  },
+  "tracking.normal": {
+    "type": "dimension",
+    "required": true,
+    "description": "Letter spacing."
+  },
+  "tracking.wide": {
+    "type": "dimension",
+    "required": true,
+    "description": "Letter spacing."
+  },
+  "tracking.wider": {
+    "type": "dimension",
+    "required": true,
+    "description": "Letter spacing."
+  },
+  "tracking.widest": {
+    "type": "dimension",
+    "required": true,
+    "description": "Letter spacing."
+  },
+  "space": {
+    "type": "dimension",
+    "required": true,
+    "description": "Base spacing unit."
+  },
+  "radius": {
+    "type": "dimension",
+    "required": true,
+    "description": "Base radius unit."
+  },
+  "control.height.sm": {
+    "type": "number",
+    "required": true,
+    "description": "Control height multiplier.",
+    "minimum": 1,
+    "maximum": 24,
+    "integer": true,
+    "output": false
+  },
+  "control.padding.x.sm": {
+    "type": "number",
+    "required": true,
+    "description": "Control horizontal padding multiplier.",
+    "minimum": 1,
+    "maximum": 24,
+    "integer": true,
+    "output": false
+  },
+  "control.height.md": {
+    "type": "number",
+    "required": true,
+    "description": "Control height multiplier.",
+    "minimum": 1,
+    "maximum": 24,
+    "integer": true,
+    "output": false
+  },
+  "control.padding.x.md": {
+    "type": "number",
+    "required": true,
+    "description": "Control horizontal padding multiplier.",
+    "minimum": 1,
+    "maximum": 24,
+    "integer": true,
+    "output": false
+  },
+  "control.height.lg": {
+    "type": "number",
+    "required": true,
+    "description": "Control height multiplier.",
+    "minimum": 1,
+    "maximum": 24,
+    "integer": true,
+    "output": false
+  },
+  "control.padding.x.lg": {
+    "type": "number",
+    "required": true,
+    "description": "Control horizontal padding multiplier.",
+    "minimum": 1,
+    "maximum": 24,
+    "integer": true,
+    "output": false
+  },
+  "border.width.hairline": {
+    "type": "dimension",
+    "required": true,
+    "description": "Border width."
+  },
+  "border.width.default": {
+    "type": "dimension",
+    "required": true,
+    "description": "Border width."
+  },
+  "border.width.strong": {
+    "type": "dimension",
+    "required": true,
+    "description": "Border width."
+  },
+  "ring.width": {
+    "type": "dimension",
+    "required": true,
+    "description": "Focus ring width."
+  },
+  "ring.offset": {
+    "type": "dimension",
+    "required": true,
+    "description": "Focus ring offset."
+  },
+  "shadow.none": {
+    "type": "shadow",
+    "required": true,
+    "description": "Structured elevation shadow."
+  },
+  "shadow.2xs": {
+    "type": "shadow",
+    "required": true,
+    "description": "Structured elevation shadow."
+  },
+  "shadow.xs": {
+    "type": "shadow",
+    "required": true,
+    "description": "Structured elevation shadow."
+  },
+  "shadow.sm": {
+    "type": "shadow",
+    "required": true,
+    "description": "Structured elevation shadow."
+  },
+  "shadow.md": {
+    "type": "shadow",
+    "required": true,
+    "description": "Structured elevation shadow."
+  },
+  "shadow.lg": {
+    "type": "shadow",
+    "required": true,
+    "description": "Structured elevation shadow."
+  },
+  "shadow.xl": {
+    "type": "shadow",
+    "required": true,
+    "description": "Structured elevation shadow."
+  },
+  "shadow.2xl": {
+    "type": "shadow",
+    "required": true,
+    "description": "Structured elevation shadow."
+  },
+  "shadow.inner": {
+    "type": "shadow",
+    "required": true,
+    "description": "Structured elevation shadow."
+  },
+  "shadow.highlight": {
+    "type": "shadow",
+    "required": true,
+    "description": "Structured elevation shadow."
+  },
+  "opacity.disabled": {
+    "type": "number",
+    "required": true,
+    "description": "Opacity.",
+    "minimum": 0,
+    "maximum": 1
+  },
+  "opacity.muted": {
+    "type": "number",
+    "required": true,
+    "description": "Opacity.",
+    "minimum": 0,
+    "maximum": 1
+  },
+  "opacity.overlay": {
+    "type": "number",
+    "required": true,
+    "description": "Opacity.",
+    "minimum": 0,
+    "maximum": 1
+  },
+  "blur.xs": {
+    "type": "dimension",
+    "required": true,
+    "description": "Blur radius."
+  },
+  "blur.sm": {
+    "type": "dimension",
+    "required": true,
+    "description": "Blur radius."
+  },
+  "blur.md": {
+    "type": "dimension",
+    "required": true,
+    "description": "Blur radius."
+  },
+  "blur.lg": {
+    "type": "dimension",
+    "required": true,
+    "description": "Blur radius."
+  },
+  "blur.xl": {
+    "type": "dimension",
+    "required": true,
+    "description": "Blur radius."
+  },
+  "blur.2xl": {
+    "type": "dimension",
+    "required": true,
+    "description": "Blur radius."
+  },
+  "blur.3xl": {
+    "type": "dimension",
+    "required": true,
+    "description": "Blur radius."
+  },
+  "backdrop.blur.xs": {
+    "type": "dimension",
+    "required": true,
+    "description": "Backdrop blur radius."
+  },
+  "backdrop.blur.sm": {
+    "type": "dimension",
+    "required": true,
+    "description": "Backdrop blur radius."
+  },
+  "backdrop.blur.md": {
+    "type": "dimension",
+    "required": true,
+    "description": "Backdrop blur radius."
+  },
+  "backdrop.blur.lg": {
+    "type": "dimension",
+    "required": true,
+    "description": "Backdrop blur radius."
+  },
+  "backdrop.blur.xl": {
+    "type": "dimension",
+    "required": true,
+    "description": "Backdrop blur radius."
+  },
+  "backdrop.blur.2xl": {
+    "type": "dimension",
+    "required": true,
+    "description": "Backdrop blur radius."
+  },
+  "backdrop.blur.3xl": {
+    "type": "dimension",
+    "required": true,
+    "description": "Backdrop blur radius."
+  },
+  "backdrop.saturate": {
+    "type": "number",
+    "required": true,
+    "description": "Backdrop saturation.",
+    "minimum": 0,
+    "maximum": 3
+  },
+  "gradient.bg": {
+    "type": "gradient",
+    "required": false,
+    "description": "Optional structured gradient."
+  },
+  "gradient.surface": {
+    "type": "gradient",
+    "required": false,
+    "description": "Optional structured gradient."
+  },
+  "gradient.accent": {
+    "type": "gradient",
+    "required": false,
+    "description": "Optional structured gradient."
+  },
+  "pattern.bg": {
+    "type": "pattern",
+    "required": false,
+    "description": "Optional ordered pattern layers."
+  },
+  "pattern.surface": {
+    "type": "pattern",
+    "required": false,
+    "description": "Optional ordered pattern layers."
+  },
+  "duration.instant": {
+    "type": "duration",
+    "required": true,
+    "description": "Motion duration."
+  },
+  "duration.fast": {
+    "type": "duration",
+    "required": true,
+    "description": "Motion duration."
+  },
+  "duration.normal": {
+    "type": "duration",
+    "required": true,
+    "description": "Motion duration."
+  },
+  "duration.slow": {
+    "type": "duration",
+    "required": true,
+    "description": "Motion duration."
+  },
+  "ease.standard": {
+    "type": "cubicBezier",
+    "required": true,
+    "description": "Motion curve."
+  },
+  "ease.enter": {
+    "type": "cubicBezier",
+    "required": true,
+    "description": "Motion curve."
+  },
+  "ease.exit": {
+    "type": "cubicBezier",
+    "required": true,
+    "description": "Motion curve."
+  },
+  "ease.emphasized": {
+    "type": "cubicBezier",
+    "required": true,
+    "description": "Motion curve."
+  }
+}

@@ -14,9 +14,9 @@ export function bytes(value?: number | null) {
   return `${n.toFixed(unit || (n > 0 && n < 1) ? 1 : 0)} ${units[unit]}`;
 }
 
-export function rate(value?: number | null) {
+export function rate(value?: number | null, secondsUnit = "s") {
   const formatted = bytes(value);
-  return formatted === "—" ? formatted : `${formatted}/s`;
+  return formatted === "—" ? formatted : `${formatted}/${secondsUnit}`;
 }
 
 export function duration(

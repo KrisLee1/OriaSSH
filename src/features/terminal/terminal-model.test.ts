@@ -12,6 +12,7 @@ import {
 import type { TerminalSession, RemoteService } from "@/types";
 import { emptyHost } from "@/features/tunnels/rule-model";
 import i18n from "@/i18n";
+import { supportedLanguages } from "@/i18n-resources";
 describe("terminal input and lifecycle", () => {
   it("shares a service terminal between the host and its forwards without crossing hosts or clients", () => {
     const service = {
@@ -382,7 +383,8 @@ describe("terminal input and lifecycle", () => {
     );
     expect(terminalEditingShortcut({ ...ctrl, key: "F12" })).toBe(false);
   });
-  it("has matching terminal text keys in all eight languages", () => {
+  it("has matching terminal text keys in all eight languages", async () => {
+    await i18n.loadLanguages(supportedLanguages);
     const flatten = (v: Record<string, unknown>, prefix = ""): string[] =>
       Object.entries(v).flatMap(([k, value]) =>
         typeof value === "object" && value !== null
@@ -390,7 +392,7 @@ describe("terminal input and lifecycle", () => {
           : [`${prefix}${k}`],
       );
     const keys = flatten(i18n.getResourceBundle("en", "terminal"));
-    for (const lang of ["zh-CN", "zh-TW", "en", "ja", "ko", "de", "fr", "ru"])
+    for (const lang of supportedLanguages)
       expect(flatten(i18n.getResourceBundle(lang, "terminal"))).toEqual(keys);
   });
 });

@@ -29,12 +29,12 @@ pub fn binding(host: &Host) -> String {
     hash(&serde_json::to_vec(&(&host.address, host.port, &host.user, &host.auth_method)).unwrap())
 }
 impl Vault {
-    pub fn vnc(&self, binding: &[u8]) -> VncCredential {
-        VncCredential(format!(
-            "OriaTunnel/vnc/v1/{}/{}",
-            self.scope,
-            hash(binding)
-        ))
+    pub fn vnc(&self, binding: &[u8], legacy: Option<&[u8]>) -> VncCredential {
+        let target = |key: &[u8]| format!("OriaTunnel/vnc/v1/{}/{}", self.scope, hash(key));
+        VncCredential {
+            target: target(binding),
+            legacy: legacy.map(target),
+        }
     }
     pub fn new(path: &Path) -> Self {
         Self {
@@ -287,12 +287,29 @@ impl LoginPassword<'_> {
 }
 
 #[derive(Clone)]
-pub struct VncCredential(String);
+pub struct VncCredential {
+    target: String,
+    legacy: Option<String>,
+}
 static VNC_WRITES: Mutex<()> = Mutex::new(());
 
 impl VncCredential {
     pub fn read(&self) -> Result<Option<Zeroizing<String>>, String> {
-        platform::read(&self.0)?
+        let _guard = VNC_WRITES.lock().unwrap();
+        self.read_locked()
+    }
+    fn read_locked(&self) -> Result<Option<Zeroizing<String>>, String> {
+        let mut bytes = platform::read(&self.target)?;
+        if let Some(legacy) = &self.legacy {
+            if let Some(prior) = platform::read(legacy)? {
+                if bytes.is_none() {
+                    platform::write(&self.target, &prior)?;
+                    bytes = Some(prior);
+                }
+                platform::delete(legacy)?;
+            }
+        }
+        bytes
             .map(|bytes| {
                 std::str::from_utf8(&bytes)
                     .map(|s| Zeroizing::new(s.to_owned()))
@@ -302,20 +319,23 @@ impl VncCredential {
     }
     pub fn save(&self, password: &str) -> Result<(), String> {
         let _guard = VNC_WRITES.lock().unwrap();
-        platform::write(&self.0, password.as_bytes())
+        platform::write(&self.target, password.as_bytes())
     }
     pub fn forget(&self) -> Result<(), String> {
         let _guard = VNC_WRITES.lock().unwrap();
-        platform::delete(&self.0)
+        if let Some(legacy) = &self.legacy {
+            platform::delete(legacy)?;
+        }
+        platform::delete(&self.target)
     }
     pub fn forget_rejected(&self, rejected: &str) -> Result<(), String> {
         let _guard = VNC_WRITES.lock().unwrap();
         if self
-            .read()?
+            .read_locked()?
             .as_ref()
             .is_some_and(|p| p.as_str() == rejected)
         {
-            platform::delete(&self.0)?;
+            platform::delete(&self.target)?;
         }
         Ok(())
     }
@@ -471,6 +491,21 @@ mod tests {
             let _ = self.vault.primary(&self.host).forget();
         }
     }
+    #[test]
+    fn vnc_migrates_a_verified_old_listener_key_and_forgets_both_entries() {
+        let f = Fixture::new();
+        let old = f.vault.vnc(b"old-listener", None);
+        let current = f.vault.vnc(b"stable-target", Some(b"old-listener"));
+        let value = Zeroizing::new(uuid::Uuid::new_v4().to_string());
+        old.save(&value).unwrap();
+        assert!(current.read().unwrap().is_some_and(|p| *p == *value));
+        assert!(old.read().unwrap().is_none());
+        let restarted = f.vault.vnc(b"stable-target", Some(b"new-listener"));
+        assert!(restarted.read().unwrap().is_some_and(|p| *p == *value));
+        restarted.forget().unwrap();
+        assert!(current.read().unwrap().is_none());
+    }
+
     #[test]
     fn only_the_original_login_claims_its_matching_legacy_password() {
         let f = Fixture::new();

@@ -178,11 +178,17 @@ export const trustHost = (id: string, runId: string, fingerprint: string) =>
 
 export const saveServiceProfile = (service: import("@/types").RemoteService) =>
   invoke<Snapshot>("save_service_profile", { service });
-export const deleteServiceProfile = (id: string, revision: string) =>
-  invoke<Snapshot>("delete_service_profile", { id, revision });
-export const deleteServiceProfiles = (
-  services: { id: string; revision: string }[],
-) => invoke<Snapshot>("delete_service_profiles", { services });
+interface ServiceRevision { id: string; revision: string }
+export interface ServiceDeletionImpact {
+  forwards: Rule[];
+  unlinkedServices: (ServiceRevision & { name: string })[];
+}
+export const previewServiceDeletion = (services: ServiceRevision[]) =>
+  invoke<ServiceDeletionImpact>("preview_service_deletion", { services });
+export const deleteServiceProfile = (id: string, revision: string, expected?: ServiceDeletionImpact) =>
+  invoke<Snapshot>("delete_service_profile", { id, revision, expected });
+export const deleteServiceProfiles = (services: ServiceRevision[], expected: ServiceDeletionImpact) =>
+  invoke<Snapshot>("delete_service_profiles", { services, expected });
 export const commandRuns = () =>
   invoke<import("@/types").CommandRun[]>("command_runs");
 const executionTarget = <T extends { ruleId?: string }>(request: T) => {
@@ -223,6 +229,14 @@ export const openTerminal = (request: import("@/types").OpenTerminalRequest) =>
   invoke<import("@/types").TerminalSession>("open_terminal", {
     request: executionTarget(request),
   });
+export const takeOverAgentTerminal = (id: string, clientId: string) =>
+  invoke<void>("take_over_agent_terminal", { id, clientId });
+export const cancelAgentTerminalInput = (id: string, turn: string) =>
+  invoke<void>("switch_agent_terminal_input", { id, turn });
+export const agentTerminalDesktopInput = (id: string, turn: string, bytes: number[], submit = false) =>
+  invoke<void>("agent_terminal_desktop_input", { id, turn, bytes, submit });
+export const agentTerminalDraft = (id: string, clientId: string, draft: string, command: string | null, bracketedPaste: boolean) =>
+  invoke<void>("agent_terminal_draft", { id, clientId, draft, command, bracketedPaste });
 export const attachTerminal = (
   id: string,
   clientId: string,

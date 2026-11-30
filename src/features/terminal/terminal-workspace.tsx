@@ -1,5 +1,7 @@
+import { terminalClientId } from "./client-id";
 import { defaultLoginId, resolvedLogin } from "../hosts/login-identities";
 import { formatUiError } from "@/lib/ui-message";
+import { agentErrorMessage } from "@/features/agent/agent-message";
 import { serviceLoginId, serviceTarget } from "@/features/commands/service-target";
 import {
   createContext,
@@ -17,15 +19,18 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { AnimatePresence } from "motion/react";
 import { useTranslation } from "react-i18next";
 import {
+  LoaderCircleIcon,
   SquareTerminalIcon,
   XIcon,
   PanelsTopLeftIcon,
   GripVerticalIcon,
 } from "lucide-react";
+
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Modal, ModalActions } from "@/components/tunnel-form";
@@ -165,7 +170,7 @@ export function TerminalWorkspaceProvider({
   children: ReactNode;
 }) {
   const { t } = useTranslation("terminal");
-  const [clientId] = useState(() => crypto.randomUUID());
+  const [clientId] = useState(terminalClientId);
   const [sessions, setSessions] = useState<TerminalSession[]>([]),
     [commands, setCommands] = useState<CommandRun[]>([]);
   const [commandTabs, setCommandTabs] = useState<string[]>([]);
@@ -196,6 +201,8 @@ export function TerminalWorkspaceProvider({
       ids: string[];
     } | null>(null),
     [busy, setBusy] = useState(false);
+  const closingIds = useRef(new Set<string>());
+  const [pendingClose, setPendingClose] = useState<ReadonlySet<string>>(new Set());
   const tabControls = useRef(new Map<string, TerminalTabControls>());
   const submitting = useRef(false),
     requests = useRef(new Map<string, string>()),
@@ -229,6 +236,43 @@ export function TerminalWorkspaceProvider({
   );
   const fail = useCallback((message: string) => setError(message), []);
   const viewer = viewerSessions !== undefined;
+  const revealedAgentSessions = useRef(new Set<string>());
+  const revealedInput = useRef<string | null>(null);
+  useEffect(() => {
+    if (viewer) return;
+    const running = sessions.filter(session => session.agentName && session.phase === "running" && session.finishedAt === null);
+    const previous = revealedAgentSessions.current;
+    const newest = running.filter(session => session.id === "terminal:" + session.requestId && !previous.has(session.id))
+      .sort((a, b) => b.startedAt - a.startedAt)[0];
+    revealedAgentSessions.current = new Set(running.map(session => session.id));
+    const requested = running.find(session => session.inputFinish && session.desktopInputTurn);
+    const freshRequest = requested && requested.desktopInputTurn !== revealedInput.current;
+    const target = freshRequest ? requested : newest;
+    if (!requested) revealedInput.current = null;
+    if (!target) return;
+    let frame = 0;
+    function reveal() {
+      if (!target) return;
+      const field = document.activeElement;
+      if (freshRequest && (document.querySelector('[aria-modal="true"]') ||
+          (field?.matches("input, textarea, [contenteditable=true]") &&
+           field.closest("[data-terminal-session]")?.getAttribute("data-terminal-session") !== target.id))) return;
+      revealedInput.current = requested?.desktopInputTurn ?? null;
+      setSelected(target.id);
+      setExpanded(true);
+      document.removeEventListener("focusout", retry);
+    }
+    function retry() {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(reveal);
+    }
+    document.addEventListener("focusout", retry);
+    reveal();
+    return () => {
+      cancelAnimationFrame(frame);
+      document.removeEventListener("focusout", retry);
+    };
+  }, [sessions, viewer]);
   useEffect(() => {
     if (viewerSessions) merge(viewerSessions);
   }, [merge, viewerSessions]);
@@ -391,7 +435,7 @@ export function TerminalWorkspaceProvider({
     const previous = options?.replaceId
       ? sessions.find((s) => s.id === options.replaceId && !terminalActive(s))
       : undefined;
-    if (options?.replaceId && !previous) {
+    if (options?.replaceId && (!previous || closingIds.current.has(options.replaceId))) {
       submitting.current = false;
       setBusy(false);
       return;
@@ -496,10 +540,12 @@ export function TerminalWorkspaceProvider({
       { automatic: true },
     );
   };
-  const close = async (targets: TerminalSession[]) => {
-    if (submitting.current || !targets.length) return;
-    submitting.current = true;
-    setBusy(true);
+  const close = async (requested: TerminalSession[]) => {
+    const targets = requested.filter((s) => !closingIds.current.has(s.id));
+    if (!targets.length) return;
+    targets.forEach((s) => closingIds.current.add(s.id));
+    setPendingClose(new Set(closingIds.current));
+    setClosing(null);
     setError("");
     try {
       const results = await Promise.allSettled(
@@ -513,13 +559,11 @@ export function TerminalWorkspaceProvider({
         }),
       );
       const closed = new Set<string>();
-      const failed: string[] = [];
       let message = "";
       results.forEach((result, i) => {
         const id = targets[i].id;
         if (result.status === "fulfilled") closed.add(id);
         else {
-          failed.push(id);
           message ||= String(result.reason);
         }
       });
@@ -537,18 +581,17 @@ export function TerminalWorkspaceProvider({
             ""
           : current,
       );
-      if (failed.length) {
-        setClosing((old) => old && { ...old, ids: failed });
+      if (message) {
         setError(message);
         setExpanded(true);
-        if (targets.length === 1) setSelected(failed[0]);
-      } else setClosing(null);
+      }
     } finally {
-      submitting.current = false;
-      setBusy(false);
+      targets.forEach((s) => closingIds.current.delete(s.id));
+      setPendingClose(new Set(closingIds.current));
     }
   };
   const requestClose = async (session: TerminalSession) => {
+    if (closingIds.current.has(session.id)) return;
     const controls = tabControls.current.get(session.id);
     try {
       if (
@@ -564,7 +607,11 @@ export function TerminalWorkspaceProvider({
             ))))
       ) {
         setError("");
-        setClosing({ group: false, ids: [session.id] });
+        if (
+          !closingIds.current.has(session.id) &&
+          !dismissed.current.has(session.id)
+        )
+          setClosing({ group: false, ids: [session.id] });
       } else {
         await close([session]);
       }
@@ -592,6 +639,15 @@ export function TerminalWorkspaceProvider({
   );
   const activeTab =
     selectedGroup?.tab ?? selectedCommand?.id ?? commandTabs[0] ?? "";
+  const activePanes = JSON.stringify(selectedGroup ? paneKeys(selectedGroup.tree).map(key => sessionsByKey.get(key)!.id) : []);
+  const paneGroups = JSON.stringify(groups.map(group => paneKeys(group.tree).flatMap(key => sessionsByKey.get(key)?.id ?? [])));
+  useEffect(() => {
+    if (!bridge.desktop || viewer) return;
+    void invoke("set_active_terminal_panes", { ids: JSON.parse(activePanes), groups: JSON.parse(paneGroups) }).catch(e => setError(String(e)));
+  }, [activePanes, paneGroups, viewer]);
+  useEffect(() => () => {
+    if (bridge.desktop && !viewer) void invoke("set_active_terminal_panes", { ids: [] }).catch(() => {});
+  }, [viewer]);
   const focusActiveTerminal = (expectedKey?: string) => {
     if (
       document.querySelector(
@@ -626,8 +682,12 @@ export function TerminalWorkspaceProvider({
   const closingSessions = closing
     ? sessions.filter((session) => closing.ids.includes(session.id))
     : [];
-  if (closing && !busy && !closingSessions.length) setClosing(null);
+  if (closing && !closingSessions.length) setClosing(null);
   const closeButton = (session: TerminalSession, groupMembers?: string[]) => {
+    const ids = groupMembers?.map((key) => sessionsByKey.get(key)!.id) ?? [
+      session.id,
+    ];
+    const pending = ids.some((id) => pendingClose.has(id));
     const label = groupMembers
       ? t("closeGroup")
       : t("closeTab") + " " + session.label;
@@ -638,17 +698,25 @@ export function TerminalWorkspaceProvider({
         size="icon-sm"
         aria-label={label}
         title={label}
-        disabled={busy}
+        aria-busy={pending}
+        disabled={busy || pending}
         onClick={() => {
           if (!groupMembers) return void requestClose(session);
           setError("");
           setClosing({
             group: true,
-            ids: groupMembers.map((key) => sessionsByKey.get(key)!.id),
+            ids,
           });
         }}
       >
-        <XIcon aria-hidden="true" />
+        {pending ? (
+          <LoaderCircleIcon
+            className="motion-safe:animate-spin"
+            aria-hidden="true"
+          />
+        ) : (
+          <XIcon aria-hidden="true" />
+        )}
       </Button>
     );
   };
@@ -664,6 +732,7 @@ export function TerminalWorkspaceProvider({
     if (busy || draft || closing || commandClose || trust) return;
     const failed = sessions.find(
       (session) =>
+        !closingIds.current.has(session.id) &&
         automaticAuthRequests.current.has(session.requestId) &&
         !promptedSessions.current.has(session.id) &&
         session.clientId === clientId &&
@@ -777,6 +846,9 @@ export function TerminalWorkspaceProvider({
     }),
     [sessions, busy, clientId, data.rules, revealCommand, terminateCommand, terminatingCommands],
   );
+  const terminalError = error && formatUiError(error, t);
+  const displayError =
+    error && terminalError === error ? agentErrorMessage(error) : terminalError;
   const workspace = (
     <Context.Provider value={workspaceApi}>
       {children}
@@ -800,7 +872,7 @@ export function TerminalWorkspaceProvider({
       >
         {error && !draft && (
           <p className="terminal-error" role="alert">
-            {formatUiError(error, t)}
+            {displayError}
             <Button
               type="button"
               variant="ghost"
@@ -973,6 +1045,42 @@ export function TerminalWorkspaceProvider({
                     session,
                     data.services || [],
                   );
+                  const identity = {
+                    busy: busy || pendingClose.has(session.id),
+                    retryProfile: !!profile,
+                    reachableAt: session.phase === "running" && session.serviceId && session.serviceRevision && "runtimes" in data
+                      ? serviceForwardReachableAt(data, { ...session, serviceId: session.serviceId, serviceRevision: session.serviceRevision }, session.ruleId)
+                      : undefined,
+                    reconnect: () => {
+                      if (session.local) void connectLocal(session.id);
+                      else if (!profile) void connectHost(session.hostId, session.id);
+                      else {
+                        setDraft({
+                          hostId: session.hostId,
+                          noEnvironment: profile.service.noLocalEnvironment,
+                          fallback: terminalNeedsCredentials(session, data.hosts),
+                          replaceId: session.id,
+                          profile,
+                        });
+                        setSecrets({});
+                        setRemember({});
+                      }
+                    },
+                    grip: grouped && (
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        className="terminal-pane-grip"
+                        {...drag.handle(key, true)}
+                        title={t("detachPane")}
+                        aria-label={t("detachPane") + " · " + session.label}
+                        onClick={() => place(key, "tabs")}
+                      >
+                        <GripVerticalIcon />
+                      </Button>
+                    ),
+                    closeButton: grouped && closeButton(session),
+                  };
                   return (
                     <section
                       className={
@@ -981,6 +1089,7 @@ export function TerminalWorkspaceProvider({
                           : "terminal-session-panel"
                       }
                       data-terminal-pane={key}
+                      data-terminal-session={session.id}
                       data-active={active}
                       data-grouped={grouped}
                       aria-label={session.label}
@@ -999,66 +1108,15 @@ export function TerminalWorkspaceProvider({
                           setSelected(session.id);
                       }}
                     >
-                      <PaneIdentity
-                        session={session}
-                        busy={busy}
-                        retryProfile={!!profile}
-                        reachableAt={session.phase === "running" && session.serviceId && session.serviceRevision && "runtimes" in data
-                          ? serviceForwardReachableAt(data, { ...session, serviceId: session.serviceId, serviceRevision: session.serviceRevision }, session.ruleId)
-                          : undefined}
-                        reconnect={() => {
-                          if (session.local) void connectLocal(session.id);
-                          else if (!profile)
-                            void connectHost(session.hostId, session.id);
-                          else {
-                            setDraft({
-                              hostId: session.hostId,
-                              noEnvironment: profile.service.noLocalEnvironment,
-                              fallback: terminalNeedsCredentials(
-                                session,
-                                data.hosts,
-                              ),
-                              replaceId: session.id,
-                              profile,
-                            });
-                            setSecrets({});
-                            setRemember({});
-                          }
-                        }}
-                        grip={
-                          grouped && (
-                            <Button
-                              variant="ghost"
-                              size="icon-xs"
-                              className="terminal-pane-grip"
-                              {...drag.handle(key, true)}
-                              title={t("detachPane")}
-                              aria-label={
-                                t("detachPane") + " · " + session.label
-                              }
-                              onClick={() => place(key, "tabs")}
-                            >
-                              <GripVerticalIcon />
-                            </Button>
-                          )
-                        }
-                        closeButton={grouped && closeButton(session)}
-                      />
                       <Suspense
-                        fallback={<p className="muted">{t("loading")}</p>}
+                        fallback={<><PaneIdentity {...identity} session={session} /><p className="muted">{t("loading")}</p></>}
                       >
-                        {session.clientId === clientId ? (
-                          <TerminalView
-                            key={session.id}
-                            controls={tabControls.current}
-                            session={session}
-                            clientId={clientId}
-                            active={active}
-                            visible={expanded && visible}
-                            onError={fail}
-                          />
+                        {session.clientId === clientId || session.agentName ? (
+                          <TerminalView key={session.id} controls={tabControls.current} session={session}
+                            identity={identity} busy={busy} clientId={clientId} active={active}
+                            visible={expanded && visible} onError={fail} />
                         ) : (
-                          <div className="terminal-ended-screen" />
+                          <><PaneIdentity {...identity} session={session} /><div className="terminal-ended-screen" /></>
                         )}
                       </Suspense>
                     </section>
@@ -1173,7 +1231,7 @@ export function TerminalWorkspaceProvider({
                 )}
               {error && (
                 <p role="alert" className="inline-error">
-                  {formatUiError(error, t)}
+                  {displayError}
                 </p>
               )}
               {routeHosts
@@ -1222,9 +1280,7 @@ export function TerminalWorkspaceProvider({
                 ? t("groupCloseHint", { count: closingSessions.length })
                 : t("foregroundCloseHint")
             }
-            close={() => {
-              if (!submitting.current) setClosing(null);
-            }}
+            close={() => setClosing(null)}
           >
             {closing.group ? (
               <ul>
@@ -1239,7 +1295,7 @@ export function TerminalWorkspaceProvider({
             )}
             {error && (
               <p role="alert" className="inline-error">
-                {formatUiError(error, t)}
+                {displayError}
               </p>
             )}
             <ModalActions>
@@ -1247,7 +1303,6 @@ export function TerminalWorkspaceProvider({
                 type="button"
                 variant="ghost"
                 autoFocus
-                disabled={busy}
                 onClick={() => setClosing(null)}
               >
                 {t("cancel")}
@@ -1255,7 +1310,6 @@ export function TerminalWorkspaceProvider({
               <Button
                 type="button"
                 variant="destructive"
-                disabled={busy}
                 onClick={() => void close(closingSessions)}
               >
                 {t(closing.group ? "closeGroup" : "closeTab")}

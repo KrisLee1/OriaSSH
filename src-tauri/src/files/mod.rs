@@ -1,5 +1,7 @@
 mod completion;
+mod deletion;
 use completion::CompletionArchive;
+pub use deletion::DeleteProgress;
 mod direct;
 mod manifest;
 mod preparation;
@@ -95,9 +97,13 @@ pub struct SourceDetails {
     pub destination: String,
     pub size: Option<u64>,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Task {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deletion: Option<DeleteProgress>,
     pub id: String,
     pub host_id: String,
     pub host_name: String,
@@ -173,6 +179,11 @@ struct ConflictChoice {
 }
 impl Task {
     fn restore_after_restart(&mut self) {
+        if self.direction == "delete" && self.active() {
+            self.phase = "interrupted".into();
+            self.finished = Some(crate::model::timestamp());
+            return;
+        }
         let unknown_commit = self.error.as_deref() == Some("commitUnknown");
         if self.phase == "committing" || unknown_commit {
             // Earlier writers cleared all three paths together with appending to
@@ -214,10 +225,11 @@ impl Task {
             )
     }
     fn clearable_history(&self) -> bool {
-        matches!(
+        (matches!(
             self.phase.as_str(),
             "completed" | "partial" | "failed" | "cancelled"
-        ) && !self.needs_recovery()
+        ) || (self.direction == "delete" && self.phase == "interrupted"))
+            && !self.needs_recovery()
     }
     pub fn active(&self) -> bool {
         !matches!(
@@ -288,6 +300,7 @@ impl Drop for PendingControl<'_> {
 }
 type Changed = Arc<dyn Fn(Snapshot) + Send + Sync>;
 pub struct Manager {
+    deletions: Mutex<HashMap<String, (String, CancellationToken)>>,
     pub preview_slots: Arc<Semaphore>,
     revision: std::sync::atomic::AtomicU64,
     pub session_cancels: Mutex<HashMap<String, CancellationToken>>,
@@ -329,6 +342,7 @@ impl Manager {
             }
         }
         Self {
+            deletions: Default::default(),
             preview_slots: Arc::new(Semaphore::new(2)),
             revision: 0.into(),
             session_cancels: Default::default(),
@@ -626,13 +640,20 @@ impl Manager {
         if meta.kind != "directory" {
             return Err("notDirectory".into());
         }
-        let id = self.register(Entry {
-            mutable: false,
-            fs: fs.clone(),
-            path: path.clone(),
-            meta,
-            session: session.clone(),
-        })?;
+        let browse_only = session
+            .as_ref()
+            .is_some_and(|id| id.starts_with("folder-picker:"));
+        let id = if browse_only {
+            String::new()
+        } else {
+            self.register(Entry {
+                mutable: false,
+                fs: fs.clone(),
+                path: path.clone(),
+                meta,
+                session: session.clone(),
+            })?
+        };
         let mut entries = Vec::new();
         let listing = fs.list(&path).await.map_err(|error| {
             if error == "directoryLimit" {
@@ -647,14 +668,20 @@ impl Manager {
             created,
         } in listing
         {
-            let p = fs.join(&path, &name)?;
-            let id = self.register(Entry {
-                mutable: true,
-                fs: fs.clone(),
-                path: p,
-                meta: meta.clone(),
-                session: session.clone(),
-            })?;
+            let id = if browse_only {
+                if meta.kind != "directory" {
+                    continue;
+                }
+                name.clone()
+            } else {
+                self.register(Entry {
+                    mutable: true,
+                    fs: fs.clone(),
+                    path: fs.join(&path, &name)?,
+                    meta: meta.clone(),
+                    session: session.clone(),
+                })?
+            };
             entries.push(FileEntry {
                 id,
                 name,
@@ -761,6 +788,10 @@ impl Manager {
                     return Ok(());
                 }
                 for id in tasks {
+                    if id.starts_with("mutation:") {
+                        self.cancel_delete(&id);
+                        continue;
+                    }
                     if let Some(op) = self.pending_controls.lock().unwrap().get(&id) {
                         op.cancel();
                         continue;
@@ -792,7 +823,10 @@ impl Manager {
             .lock()
             .unwrap()
             .values()
-            .filter(|t| t.active() || t.direct_pending || pending.contains_key(&t.id))
+            .filter(|t| {
+                t.direction != "delete"
+                    && (t.active() || t.direct_pending || pending.contains_key(&t.id))
+            })
             .map(|t| format!("files:{}", t.id))
             .collect();
         ids.extend(
@@ -923,13 +957,44 @@ impl Manager {
         if self.tasks.lock().unwrap().contains_key(&request) {
             return Ok(request);
         }
-        let target = self.entry(&target)?;
-        let mut sources = vec![];
+        let entries = ids
+            .iter()
+            .map(|id| self.entry(id))
+            .collect::<Result<Vec<_>>>()?;
+        self.submit_entries(request, entries, self.entry(&target)?, None)
+    }
+
+    pub(crate) fn transfer_progress(&self, id: &str) -> Option<(String, serde_json::Value)> {
+        let tasks = self.tasks.lock().unwrap();
+        let task = tasks.get(id)?;
+        Some((
+            task.phase.clone(),
+            serde_json::json!({"transferId":id,"phase":task.phase,"bytes":task.bytes,"total":task.total,"items":task.count,"skipped":task.skipped,"code":task.error}),
+        ))
+    }
+
+    pub(crate) fn submit_entries(
+        self: &Arc<Self>,
+        request: String,
+        entries: Vec<Entry>,
+        target: Entry,
+        agent_name: Option<String>,
+    ) -> Result<String> {
+        if uuid::Uuid::parse_str(&request).is_err()
+            || entries.is_empty()
+            || entries.len() > 1000
+            || self.closing.load(Ordering::SeqCst)
+        {
+            return Err("invalidRequest".into());
+        }
+        if self.tasks.lock().unwrap().contains_key(&request) {
+            return Ok(request);
+        }
         if target.meta.kind != "directory" {
             return Err("notDirectory".into());
         }
-        for id in ids {
-            let e = self.entry(&id)?;
+        let mut sources = vec![];
+        for e in entries {
             if e.session == target.session || e.meta.kind == "link" || e.meta.kind == "other" {
                 return Err("unsupportedTransfer".into());
             }
@@ -982,6 +1047,8 @@ impl Manager {
         self.lease(&request, &locked)?;
         let is_relay = source_remote.is_some() && target_remote.is_some();
         let task = Task {
+            agent_name,
+            deletion: None,
             id: request.clone(),
             host_id: primary.host_id,
             host_name: primary.host_name,
@@ -1328,68 +1395,78 @@ impl Manager {
                     let writer = target.fs.writer(&temp).await?;
                     created = true;
                     writer.close().await?;
-                    self.change(id, |task| {task.direct_pending = true; task.direct_pid = None;});
+                    self.change(id, |task| {
+                        task.direct_pending = true;
+                        task.direct_pid = None;
+                    });
                     self.save();
                     let base = self.tasks.lock().unwrap()[id].bytes;
-                    let mut reported = 0; let mut known_pid = None;
-                    let copied = plan.copy(&source.path, &target.fs, &temp, source.meta.size, &c.cancel,
-                        |bytes, pid, stopped| {
-                            let changed_pid = pid != known_pid; known_pid = pid; reported = bytes;
-                            self.change(id, |task| {
-                                task.bytes = base + bytes;
-                                task.direct_pid = pid;
-                                if stopped {task.direct_pending = false;}
-                            });
-                            if changed_pid || stopped {self.save();}
-                        }).await;
-                    if matches!(copied.as_ref().err().map(String::as_str), Some("connectionFailed" | "connectionTimeout")) { self.change(id, |task| task.direct_pending = false); }
+                    let mut reported = 0;
+                    let mut known_pid = None;
+                    let copied = plan
+                        .copy(
+                            &source.path,
+                            &target.fs,
+                            &temp,
+                            source.meta.size,
+                            &c.cancel,
+                            |bytes, pid, stopped| {
+                                let changed_pid = pid != known_pid;
+                                known_pid = pid;
+                                reported = bytes;
+                                self.change(id, |task| {
+                                    task.bytes = base + bytes;
+                                    task.direct_pid = pid;
+                                    if stopped {
+                                        task.direct_pending = false;
+                                    }
+                                });
+                                if changed_pid || stopped {
+                                    self.save();
+                                }
+                            },
+                        )
+                        .await;
+                    if matches!(
+                        copied.as_ref().err().map(String::as_str),
+                        Some("connectionFailed" | "connectionTimeout")
+                    ) {
+                        self.change(id, |task| task.direct_pending = false);
+                    }
                     copied?;
                     let meta = target.fs.meta(&temp).await?.ok_or("missing")?;
-                    if meta.kind != "file" || meta.size != source.meta.size {return Err("directFailed".into());}
+                    if meta.kind != "file" || meta.size != source.meta.size {
+                        return Err("directFailed".into());
+                    }
                     (source.meta.size, reported)
                 } else {
-                let mut reader = source.fs.reader(&source.path).await?;
-                let mut writer = match target.fs.writer(&temp).await {
-                    Ok(w) => w,
-                    Err(e) => {
-                        let _ = reader.close().await;
-                        return Err(e);
-                    }
-                };
-                created = true;
-                let mut offset = 0;
-                let mut last = std::time::Instant::now();
-                let mut reported = 0;
-                let copied: Result<()> = async {
-                    while offset < source.meta.size {
-                        check(c)?;
-                        let remaining = source.meta.size - offset;
-                        // A relay destination may accept smaller writes than its source's reads.
-                        let length = if matches!(target.fs, Fs::Remote(_)) { remaining.min(32768) } else { remaining };
-                        let bytes = tokio::select!{_=c.cancel.cancelled()=>return Err("cancelled".into()),bytes=reader.read_at_most(offset, length)=>bytes?};
-                        if bytes.is_empty() {
-                            break;
+                    let mut reader = source.fs.reader(&source.path).await?;
+                    let mut writer = match target.fs.writer(&temp).await {
+                        Ok(writer) => writer,
+                        Err(error) => {
+                            let _ = reader.close().await;
+                            return Err(error);
                         }
-                        let len = bytes.len() as u64;
-                        tokio::select!{_=c.cancel.cancelled()=>return Err("cancelled".into()),result=writer.write(offset,bytes)=>result?};
-                        offset += len;
-                        if last.elapsed().as_millis() >= 250 {
-                            self.change(id, |t| t.bytes += offset - reported);
-                            reported = offset;
-                            last = std::time::Instant::now();
-                        }
-                    }
-                    if offset != source.meta.size {
-                        return Err("sourceChanged".into());
-                    }
-                    Ok(())
-                }
-                .await;
-                let closed_reader = reader.close().await;
-                let closed_writer = writer.close().await;
-                copied?;
-                closed_reader?;
-                closed_writer?;
+                    };
+                    created = true;
+                    let mut offset = 0;
+                    let mut last = std::time::Instant::now();
+                    let mut reported = 0;
+                    let copied = writer
+                        .copy_from(&mut reader, source.meta.size, &c.cancel, |confirmed| {
+                            offset += confirmed;
+                            if last.elapsed().as_millis() >= 250 {
+                                self.change(id, |t| t.bytes += offset - reported);
+                                reported = offset;
+                                last = std::time::Instant::now();
+                            }
+                        })
+                        .await;
+                    let closed_reader = reader.close().await;
+                    let closed_writer = writer.close().await;
+                    copied?;
+                    closed_reader?;
+                    closed_writer?;
                     (offset, reported)
                 };
                 check(c)?;
@@ -1538,6 +1615,15 @@ impl Manager {
             self.save();
             self.publish();
             return Ok(());
+        }
+        if self
+            .tasks
+            .lock()
+            .unwrap()
+            .get(id)
+            .is_some_and(|t| t.direction == "delete")
+        {
+            return Err("invalidRequest".into());
         }
         if action == "cancel" {
             if let Some(task) = self.tasks.lock().unwrap().get(id) {
@@ -1773,6 +1859,9 @@ impl Manager {
     }
     pub async fn shutdown(&self) {
         self.closing.store(true, Ordering::SeqCst);
+        for (_, cancel) in self.deletions.lock().unwrap().values() {
+            cancel.cancel();
+        }
         for c in self.session_cancels.lock().unwrap().values() {
             c.cancel();
         }
@@ -1811,6 +1900,9 @@ impl Manager {
             return Err("invalidRequest".into());
         }
         let lease = format!("mutation:{}", uuid::Uuid::new_v4());
+        if action == "delete" && entry.session.is_some() {
+            return self.delete_now(lease, entry).await;
+        }
         self.lease(&lease, std::slice::from_ref(&entry))?;
         let result = async {
             if entry.fs.meta(&entry.path).await?.as_ref() != Some(&entry.meta) {
@@ -1854,43 +1946,21 @@ impl Manager {
                     }
                 }
                 "delete" => {
-                    if entry.session.is_none() {
-                        let path = entry.path.clone();
-                        return tokio::task::spawn_blocking(move || {
-                            #[cfg(target_os = "macos")]
-                            {
-                                use trash::macos::{DeleteMethod, TrashContextExtMacos};
-                                let mut context = trash::TrashContext::default();
-                                // Native Trash needs no Finder automation permission.
-                                context.set_delete_method(DeleteMethod::NsFileManager);
-                                context.delete(path).map_err(err)
-                            }
-                            #[cfg(not(target_os = "macos"))]
-                            trash::delete(path).map_err(err)
-                        })
-                        .await
-                        .map_err(err)?;
-                    }
-                    let mut pending = vec![(entry.path.clone(), false)];
-                    let mut count = 0;
-                    while let Some((path, visited)) = pending.pop() {
-                        count += 1;
-                        if count > 50000 || self.closing.load(Ordering::SeqCst) {
-                            return Err("directoryLimit".into());
+                    let path = entry.path.clone();
+                    tokio::task::spawn_blocking(move || {
+                        #[cfg(target_os = "macos")]
+                        {
+                            use trash::macos::{DeleteMethod, TrashContextExtMacos};
+                            let mut context = trash::TrashContext::default();
+                            // Native Trash needs no Finder automation permission.
+                            context.set_delete_method(DeleteMethod::NsFileManager);
+                            context.delete(path).map_err(err)
                         }
-                        let Some(m) = entry.fs.meta(&path).await? else {
-                            continue;
-                        };
-                        if m.kind == "directory" && !visited {
-                            pending.push((path.clone(), true));
-                            for child in entry.fs.list(&path).await? {
-                                pending.push((entry.fs.join(&path, &child.name)?, false));
-                            }
-                        } else {
-                            entry.fs.remove(&path, m.kind == "directory").await?;
-                        }
-                    }
-                    Ok(())
+                        #[cfg(not(target_os = "macos"))]
+                        trash::delete(path).map_err(err)
+                    })
+                    .await
+                    .map_err(err)?
                 }
                 _ => Err("invalidRequest".into()),
             }

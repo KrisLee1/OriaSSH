@@ -4,7 +4,7 @@ import { Modal, ModalActions } from "@/components/tunnel-form";
 import { Button } from "@/components/ui/button";
 import type { ReactNode } from "react";
 import type { RemoteService, ImportServicePreview, PresetAction } from "@/types";
-import { reviewScript } from "./command-model";
+import { reviewScript, serviceActionLabel } from "./command-model";
 type ReviewService =
   | Pick<RemoteService, "name" | "actions" | "control" | "noLocalEnvironment">
   | ImportServicePreview;
@@ -28,9 +28,10 @@ export function ServiceReview({
       <dd>{reviewScript(value)}</dd>
     </div>
   );
-  const actionName = (id?: string | null) =>
-    service.actions.find((action) => action.id === id)?.label ||
-    t("service.disabled");
+  const actionName = (id?: string | null) => {
+    const action = service.actions.find((action) => action.id === id);
+    return action ? serviceActionLabel(action, t) : t("service.disabled");
+  };
   return (
     <div className="service-review">
       <header className="service-review-heading">
@@ -53,7 +54,7 @@ export function ServiceReview({
           >
             <summary>
               <span className="service-review-action-name">
-                {reviewScript(action.label)}
+                {reviewScript(serviceActionLabel(action, t))}
               </span>
               <span className="source-badge">
                 {t(

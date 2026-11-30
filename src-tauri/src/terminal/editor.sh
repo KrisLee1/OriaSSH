@@ -85,7 +85,6 @@ __oria_prompt() {
         fi
         unset __oria_submitted
     fi
-    command stty -echo -icanon -isig min 1 time 0 || return "$previous"
     local venv= conda= pyenv= nix=
     if [ -n "${VIRTUAL_ENV-}" ]; then
         venv=${VIRTUAL_ENV%/}; venv=${VIRTUAL_ENV_PROMPT:-${venv##*/}}
@@ -95,6 +94,29 @@ __oria_prompt() {
     if [ -n "${IN_NIX_SHELL-}" ]; then nix=nix-shell; fi
     local shell=bash
     [ -z "${ZSH_VERSION-}" ] || shell=zsh
+    # A CLI-owned shell must accept approved PTY lines and keys without a viewer.
+    # Publish only prompt context; native readline handles completion and history.
+    if [ "${__oria_reader-}" = agent ]; then
+        # Expose only whether the native shell admitted a new history entry. Its
+        # contents may belong to another desktop session and never enter CLI replay.
+        local history_id=
+        if [ -n "${HISTFILE-}" ] && [ "$HISTFILE" != /dev/null ]; then
+            if [ -n "${ZSH_VERSION-}" ]; then
+                if [ "${SAVEHIST:-0}" -gt 0 ]; then history_id=${HISTCMD-}; fi
+            elif [[ -o history ]] && [ "${HISTSIZE:-0}" != 0 ] && [ "${HISTFILESIZE:-1}" != 0 ]; then
+                local record
+                record=$(HISTTIMEFORMAT= builtin history 1)
+                if [[ $record =~ ^[[:space:]]*([0-9]+) ]]; then history_id=${BASH_REMATCH[1]}; fi
+            fi
+        fi
+        if [ -n "$history_id" ] && [ "${__oria_history_id+x}" ] && [ "$history_id" != "$__oria_history_id" ]; then eligible=1; fi
+        __oria_history_id=$history_id
+        __oria_emit nativePrompt 0 "$PWD" "$HOME" "$eligible" "$venv" "$conda" "$pyenv" "$nix" "$shell" "${OSTYPE-}"
+        printf '\033[3J\033[2J\033[H'
+        PS1='$ '
+        return "$previous"
+    fi
+    command stty -echo -icanon -isig min 1 time 0 || return "$previous"
     __oria_emit ready 0 "$PWD" "$HOME" "$eligible" "$venv" "$conda" "$pyenv" "$nix" "$shell" "${OSTYPE-}"
     printf '\033[3J\033[2J\033[H'
     if [ -z "${__oria_history_loaded-}" ]; then
@@ -114,6 +136,12 @@ __oria_prompt() {
             logout)
                 command stty "$saved"
                 builtin exit
+                ;;
+            delegate)
+                __oria_reader=agent
+                command stty "$saved"
+                __oria_prompt
+                return "$previous"
                 ;;
             run|raw)
                 __oria_ps1=$PS1

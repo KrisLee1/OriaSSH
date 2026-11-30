@@ -1,4 +1,4 @@
-import { useContext, useEffect, useState } from "react";
+import { useContext, useEffect, useState, type ReactNode } from "react";
 import { VncHostsReady } from "./VncWorkspaces";
 import {
   BrushCleaning,
@@ -42,15 +42,13 @@ import {
 } from "./display-preferences";
 
 export type Phase =
-  | "ready"
   | "connecting"
   | "credentials"
   | "connected"
   | "disconnected";
 
 export function VncHeader({
-  endpoint,
-  sshUser,
+  tabBar,
   phase,
   scale,
   hideLocalCursor,
@@ -60,8 +58,7 @@ export function VncHeader({
   onForgetPassword,
   onSpecialKeys,
 }: {
-  endpoint: string;
-  sshUser: string | null;
+  tabBar: ReactNode;
   phase: Phase;
   scale: string;
   hideLocalCursor: boolean;
@@ -75,7 +72,6 @@ export function VncHeader({
   const files = useFileWorkspace();
   const hostsReady = useContext(VncHostsReady);
   const terminal = useTerminalWorkspace();
-  const targetTitle = sshUser && endpoint ? `${sshUser}@${endpoint}` : endpoint || "VNC";
   const connected = phase === "connected";
   const [visible, setVisible] = useState(true);
   useEffect(() => {
@@ -131,11 +127,7 @@ export function VncHeader({
           ? "vnc-floating-header is-visible"
           : "vnc-floating-header"
       }
-      centerContent={
-        <span className="vnc-target overlay" title={targetTitle}>
-          {targetTitle}
-        </span>
-      }
+      centerContent={tabBar}
       fixedRightActions={
         <>
           <Button

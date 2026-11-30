@@ -1,0 +1,603 @@
+{
+  "$schema": "https://oriatheme.dev/schema/theme-v1.json",
+  "schemaVersion": 1,
+  "contract": {
+    "name": "oria-standard",
+    "version": 2
+  },
+  "id": "custom-theme",
+  "name": "Custom theme",
+  "kind": "custom",
+  "modes": {
+    "light": {
+      "color.bg": "oklch(96.95932% 0.002647 106.4486)",
+      "color.fg": "oklch(24.31444% 0.001868 106.5376)",
+      "color.surface": "oklch(97.85731% 0.002641 106.4481)",
+      "color.surface.fg": "oklch(24.31444% 0.001868 106.5376)",
+      "color.surface.raised": "oklch(99.67476% 0.001315 106.423)",
+      "color.surface.raised.fg": "oklch(24.31444% 0.001868 106.5376)",
+      "color.overlay": "oklch(100% 0 0)",
+      "color.overlay.fg": "oklch(24.31444% 0.001868 106.5376)",
+      "color.primary": "oklch(75.38635% 0.132454 227.1957)",
+      "color.primary.fg": "oklch(24.04614% 0.038092 225.3703)",
+      "color.primary.hover": "oklch(70.77212% 0.134195 230.1805)",
+      "color.primary.active": "oklch(62.78345% 0.127942 233.3882)",
+      "color.secondary": "oklch(98.45482% 0.002637 106.4477)",
+      "color.secondary.fg": "oklch(25.99405% 0.001837 106.5266)",
+      "color.secondary.hover": "oklch(95.45804% 0.002658 106.4496)",
+      "color.secondary.active": "oklch(92.10614% 0.00402 106.4781)",
+      "color.muted": "oklch(94.25275% 0.002666 106.4504)",
+      "color.muted.fg": "oklch(50.93076% 0.004656 106.5637)",
+      "color.accent": "oklch(94.48755% 0.035041 219.1867)",
+      "color.accent.fg": "oklch(40.44289% 0.074869 229.1084)",
+      "color.danger": "oklch(58.03678% 0.194044 22.8751)",
+      "color.danger.fg": "oklch(100% 0 0)",
+      "color.success": "oklch(57.87842% 0.130139 155.9051)",
+      "color.success.fg": "oklch(18.88202% 0.010287 248.3711)",
+      "color.warning": "oklch(58.08274% 0.156326 48.6252)",
+      "color.warning.fg": "oklch(100% 0 0)",
+      "color.info": "oklch(57.95553% 0.126238 240.5335)",
+      "color.info.fg": "oklch(0% 0 0)",
+      "color.border": "oklch(100% 0 0 / 0.65882)",
+      "color.border.strong": "oklch(86.2922% 0.004086 106.4848)",
+      "color.input": "oklch(98.45482% 0.002637 106.4477)",
+      "color.ring": "oklch(75.38635% 0.132454 227.1957)",
+      "color.selection": "oklch(92.02026% 0.054672 219.7515)",
+      "color.selection.fg": "oklch(32.48337% 0.053636 229.4393)",
+      "color.scrim": "oklch(24.31444% 0.001868 106.5376 / 0.4)",
+      "font.sans": [
+        "-apple-system",
+        "BlinkMacSystemFont",
+        "Segoe UI",
+        "Inter",
+        "sans-serif"
+      ],
+      "font.serif": [
+        "Iowan Old Style",
+        "Palatino Linotype",
+        "Georgia",
+        "serif"
+      ],
+      "font.mono": [
+        "SFMono-Regular",
+        "Cascadia Code",
+        "Consolas",
+        "monospace"
+      ],
+      "font.display": [
+        "-apple-system",
+        "BlinkMacSystemFont",
+        "Segoe UI",
+        "Inter",
+        "sans-serif"
+      ],
+      "font.weight.thin": "100",
+      "font.weight.extralight": "200",
+      "font.weight.light": "300",
+      "font.weight.normal": "400",
+      "font.weight.medium": "500",
+      "font.weight.semibold": "600",
+      "font.weight.bold": "700",
+      "font.weight.extrabold": "800",
+      "font.weight.black": "900",
+      "border.width.hairline": "1px",
+      "border.width.default": "1px",
+      "border.width.strong": "2px",
+      "ring.width": "2px",
+      "ring.offset": "3px",
+      "opacity.disabled": 0.5,
+      "opacity.muted": 0.72,
+      "opacity.overlay": 0.82,
+      "backdrop.saturate": 1.18,
+      "duration.instant": "0",
+      "duration.fast": "140ms",
+      "duration.normal": "220ms",
+      "duration.slow": "340ms",
+      "ease.standard": [
+        0.2,
+        0,
+        0,
+        1
+      ],
+      "ease.enter": [
+        0,
+        0,
+        0.2,
+        1
+      ],
+      "ease.exit": [
+        0.4,
+        0,
+        1,
+        1
+      ],
+      "ease.emphasized": [
+        0.16,
+        1,
+        0.3,
+        1
+      ],
+      "text.xs": "0.75rem",
+      "text.sm": "0.875rem",
+      "text.md": "1rem",
+      "text.lg": "1.125rem",
+      "text.xl": "1.25rem",
+      "text.2xl": "1.5rem",
+      "text.3xl": "1.875rem",
+      "text.4xl": "2.25rem",
+      "text.5xl": "3rem",
+      "text.6xl": "3.75rem",
+      "text.7xl": "4.5rem",
+      "text.8xl": "6rem",
+      "text.9xl": "8rem",
+      "leading.tight": 1.25,
+      "leading.snug": 1.375,
+      "leading.normal": 1.5,
+      "leading.relaxed": 1.625,
+      "leading.loose": 2,
+      "tracking.tighter": "-0.05em",
+      "tracking.tight": "-0.025em",
+      "tracking.normal": "0em",
+      "tracking.wide": "0.025em",
+      "tracking.wider": "0.05em",
+      "tracking.widest": "0.1em",
+      "shadow.none": [],
+      "shadow.2xs": [
+        {
+          "x": "0",
+          "y": "1px",
+          "blur": "2px",
+          "spread": "-1px",
+          "color": "oklch(24.35347% 0 0 / 0.05098)"
+        }
+      ],
+      "shadow.xs": [
+        {
+          "x": "0",
+          "y": "2px",
+          "blur": "6px",
+          "spread": "-3px",
+          "color": "oklch(24.35347% 0 0 / 0.07843)"
+        },
+        {
+          "x": "0",
+          "y": "-1px",
+          "blur": "0",
+          "spread": "0",
+          "color": "oklch(100% 0 0 / 0.85098)",
+          "inset": true
+        }
+      ],
+      "shadow.sm": [
+        {
+          "x": "0",
+          "y": "6px",
+          "blur": "16px",
+          "spread": "-8px",
+          "color": "oklch(24.35347% 0 0 / 0.12157)"
+        },
+        {
+          "x": "0",
+          "y": "-1px",
+          "blur": "0",
+          "spread": "0",
+          "color": "oklch(100% 0 0 / 0.90196)",
+          "inset": true
+        }
+      ],
+      "shadow.md": [
+        {
+          "x": "0",
+          "y": "14px",
+          "blur": "34px",
+          "spread": "-18px",
+          "color": "oklch(24.35347% 0 0 / 0.18039)"
+        }
+      ],
+      "shadow.lg": [
+        {
+          "x": "0",
+          "y": "20px",
+          "blur": "46px",
+          "spread": "-22px",
+          "color": "oklch(24.35347% 0 0 / 0.21961)"
+        }
+      ],
+      "shadow.xl": [
+        {
+          "x": "0",
+          "y": "26px",
+          "blur": "60px",
+          "spread": "-26px",
+          "color": "oklch(24.35347% 0 0 / 0.25882)"
+        }
+      ],
+      "shadow.2xl": [
+        {
+          "x": "0",
+          "y": "34px",
+          "blur": "80px",
+          "spread": "-32px",
+          "color": "oklch(24.35347% 0 0 / 0.30196)"
+        }
+      ],
+      "shadow.inner": [
+        {
+          "x": "0",
+          "y": "2px",
+          "blur": "5px",
+          "spread": "0",
+          "color": "oklch(24.35347% 0 0 / 0.12157)",
+          "inset": true
+        },
+        {
+          "x": "0",
+          "y": "-1px",
+          "blur": "0",
+          "spread": "0",
+          "color": "oklch(100% 0 0)",
+          "inset": true
+        }
+      ],
+      "shadow.highlight": [
+        {
+          "x": "0",
+          "y": "-1px",
+          "blur": "0",
+          "spread": "0",
+          "color": "oklch(100% 0 0)",
+          "inset": true
+        },
+        {
+          "x": "-1px",
+          "y": "0",
+          "blur": "0",
+          "spread": "0",
+          "color": "oklch(100% 0 0 / 0.90196)",
+          "inset": true
+        },
+        {
+          "x": "0",
+          "y": "1px",
+          "blur": "0",
+          "spread": "0",
+          "color": "oklch(78.26037% 0 0 / 0.30196)",
+          "inset": true
+        },
+        {
+          "x": "1px",
+          "y": "0",
+          "blur": "0",
+          "spread": "0",
+          "color": "oklch(78.26037% 0 0 / 0.23922)",
+          "inset": true
+        }
+      ],
+      "blur.xs": "4px",
+      "backdrop.blur.xs": "4px",
+      "blur.sm": "8px",
+      "backdrop.blur.sm": "8px",
+      "blur.md": "12px",
+      "backdrop.blur.md": "14px",
+      "blur.lg": "16px",
+      "backdrop.blur.lg": "20px",
+      "blur.xl": "24px",
+      "backdrop.blur.xl": "28px",
+      "blur.2xl": "40px",
+      "backdrop.blur.2xl": "40px",
+      "blur.3xl": "64px",
+      "backdrop.blur.3xl": "64px",
+      "color.chart.1": "oklch(75.38635% 0.132454 227.1957)",
+      "color.chart.2": "oklch(57.95553% 0.126238 240.5335)",
+      "color.chart.3": "oklch(58.00183% 0.094372 188.3686)",
+      "color.chart.4": "oklch(57.87842% 0.130139 155.9051)",
+      "color.chart.5": "oklch(58.06121% 0.178418 260.5508)",
+      "color.chart.6": "oklch(57.87161% 0.170029 276.2778)",
+      "color.chart.7": "oklch(58.03678% 0.194044 22.8751)",
+      "color.chart.8": "oklch(58.08274% 0.156326 48.6252)",
+      "space": "0.25rem",
+      "radius": "0.25rem",
+      "control.height.sm": 9,
+      "control.padding.x.sm": 3,
+      "control.height.md": 11,
+      "control.padding.x.md": 4,
+      "control.height.lg": 13,
+      "control.padding.x.lg": 5
+    },
+    "dark": {
+      "color.bg": "oklch(19.12513% 0 0)",
+      "color.fg": "oklch(96.05925% 0.002653 106.4492)",
+      "color.surface": "oklch(22.60529% 0.001902 106.5507)",
+      "color.surface.fg": "oklch(96.05925% 0.002653 106.4492)",
+      "color.surface.raised": "oklch(27.23609% 0.001816 106.5195)",
+      "color.surface.raised.fg": "oklch(97.23123% 0.003967 106.473)",
+      "color.overlay": "oklch(25.15775% 0.001852 106.5319)",
+      "color.overlay.fg": "oklch(97.23123% 0.003967 106.473)",
+      "color.primary": "oklch(78.2243% 0.124992 226.0732)",
+      "color.primary.fg": "oklch(23.63328% 0.038169 225.415)",
+      "color.primary.hover": "oklch(82.57781% 0.104997 223.453)",
+      "color.primary.active": "oklch(73.33533% 0.132615 228.1009)",
+      "color.secondary": "oklch(29.27547% 0.001784 106.5092)",
+      "color.secondary.fg": "oklch(97.23123% 0.003967 106.473)",
+      "color.secondary.hover": "oklch(34.03364% 0.001719 106.4904)",
+      "color.secondary.active": "oklch(38.97281% 0.003319 106.5525)",
+      "color.muted": "oklch(25.57675% 0.001845 106.5292)",
+      "color.muted.fg": "oklch(78.14364% 0.005581 106.528)",
+      "color.accent": "oklch(34.56617% 0.056122 227.1628)",
+      "color.accent.fg": "oklch(94.02532% 0.043448 218.3565)",
+      "color.danger": "oklch(68.96349% 0.174112 22.7715)",
+      "color.danger.fg": "oklch(18.88202% 0.010287 248.3711)",
+      "color.success": "oklch(69.00808% 0.118168 155.923)",
+      "color.success.fg": "oklch(18.88202% 0.010287 248.3711)",
+      "color.warning": "oklch(78.92771% 0.124572 48.37)",
+      "color.warning.fg": "oklch(18.88202% 0.010287 248.3711)",
+      "color.info": "oklch(69.02262% 0.11398 240.547)",
+      "color.info.fg": "oklch(18.88202% 0.010287 248.3711)",
+      "color.border": "oklch(100% 0 0 / 0.1098)",
+      "color.border.strong": "oklch(100% 0 0 / 0.30196)",
+      "color.input": "oklch(22.173% 0.001911 106.5543)",
+      "color.ring": "oklch(78.2243% 0.124992 226.0732)",
+      "color.selection": "oklch(44.36318% 0.080942 231.0697)",
+      "color.selection.fg": "oklch(98.25059% 0.010935 225.9772)",
+      "color.scrim": "oklch(0% 0 0 / 0.63922)",
+      "font.sans": [
+        "-apple-system",
+        "BlinkMacSystemFont",
+        "Segoe UI",
+        "Inter",
+        "sans-serif"
+      ],
+      "font.serif": [
+        "Iowan Old Style",
+        "Palatino Linotype",
+        "Georgia",
+        "serif"
+      ],
+      "font.mono": [
+        "SFMono-Regular",
+        "Cascadia Code",
+        "Consolas",
+        "monospace"
+      ],
+      "font.display": [
+        "-apple-system",
+        "BlinkMacSystemFont",
+        "Segoe UI",
+        "Inter",
+        "sans-serif"
+      ],
+      "font.weight.thin": "100",
+      "font.weight.extralight": "200",
+      "font.weight.light": "300",
+      "font.weight.normal": "400",
+      "font.weight.medium": "500",
+      "font.weight.semibold": "600",
+      "font.weight.bold": "700",
+      "font.weight.extrabold": "800",
+      "font.weight.black": "900",
+      "border.width.hairline": "1px",
+      "border.width.default": "1px",
+      "border.width.strong": "2px",
+      "ring.width": "2px",
+      "ring.offset": "3px",
+      "opacity.disabled": 0.5,
+      "opacity.muted": 0.72,
+      "opacity.overlay": 0.82,
+      "backdrop.saturate": 1.18,
+      "duration.instant": "0",
+      "duration.fast": "140ms",
+      "duration.normal": "220ms",
+      "duration.slow": "340ms",
+      "ease.standard": [
+        0.2,
+        0,
+        0,
+        1
+      ],
+      "ease.enter": [
+        0,
+        0,
+        0.2,
+        1
+      ],
+      "ease.exit": [
+        0.4,
+        0,
+        1,
+        1
+      ],
+      "ease.emphasized": [
+        0.16,
+        1,
+        0.3,
+        1
+      ],
+      "text.xs": "0.75rem",
+      "text.sm": "0.875rem",
+      "text.md": "1rem",
+      "text.lg": "1.125rem",
+      "text.xl": "1.25rem",
+      "text.2xl": "1.5rem",
+      "text.3xl": "1.875rem",
+      "text.4xl": "2.25rem",
+      "text.5xl": "3rem",
+      "text.6xl": "3.75rem",
+      "text.7xl": "4.5rem",
+      "text.8xl": "6rem",
+      "text.9xl": "8rem",
+      "leading.tight": 1.25,
+      "leading.snug": 1.375,
+      "leading.normal": 1.5,
+      "leading.relaxed": 1.625,
+      "leading.loose": 2,
+      "tracking.tighter": "-0.05em",
+      "tracking.tight": "-0.025em",
+      "tracking.normal": "0em",
+      "tracking.wide": "0.025em",
+      "tracking.wider": "0.05em",
+      "tracking.widest": "0.1em",
+      "shadow.none": [],
+      "shadow.2xs": [
+        {
+          "x": "0",
+          "y": "1px",
+          "blur": "2px",
+          "spread": "-1px",
+          "color": "oklch(0% 0 0 / 0.32157)"
+        }
+      ],
+      "shadow.xs": [
+        {
+          "x": "0",
+          "y": "2px",
+          "blur": "6px",
+          "spread": "-3px",
+          "color": "oklch(0% 0 0 / 0.4)"
+        },
+        {
+          "x": "0",
+          "y": "-1px",
+          "blur": "0",
+          "spread": "0",
+          "color": "oklch(100% 0 0 / 0.14118)",
+          "inset": true
+        }
+      ],
+      "shadow.sm": [
+        {
+          "x": "0",
+          "y": "6px",
+          "blur": "16px",
+          "spread": "-8px",
+          "color": "oklch(0% 0 0 / 0.50196)"
+        },
+        {
+          "x": "0",
+          "y": "-1px",
+          "blur": "0",
+          "spread": "0",
+          "color": "oklch(100% 0 0 / 0.16078)",
+          "inset": true
+        }
+      ],
+      "shadow.md": [
+        {
+          "x": "0",
+          "y": "14px",
+          "blur": "34px",
+          "spread": "-18px",
+          "color": "oklch(0% 0 0 / 0.6)"
+        }
+      ],
+      "shadow.lg": [
+        {
+          "x": "0",
+          "y": "20px",
+          "blur": "46px",
+          "spread": "-22px",
+          "color": "oklch(0% 0 0 / 0.63922)"
+        }
+      ],
+      "shadow.xl": [
+        {
+          "x": "0",
+          "y": "26px",
+          "blur": "60px",
+          "spread": "-26px",
+          "color": "oklch(0% 0 0 / 0.67843)"
+        }
+      ],
+      "shadow.2xl": [
+        {
+          "x": "0",
+          "y": "34px",
+          "blur": "80px",
+          "spread": "-32px",
+          "color": "oklch(0% 0 0 / 0.72157)"
+        }
+      ],
+      "shadow.inner": [
+        {
+          "x": "0",
+          "y": "2px",
+          "blur": "5px",
+          "spread": "0",
+          "color": "oklch(0% 0 0 / 0.4)",
+          "inset": true
+        },
+        {
+          "x": "0",
+          "y": "-1px",
+          "blur": "0",
+          "spread": "0",
+          "color": "oklch(100% 0 0 / 0.12157)",
+          "inset": true
+        }
+      ],
+      "shadow.highlight": [
+        {
+          "x": "0",
+          "y": "-1px",
+          "blur": "0",
+          "spread": "0",
+          "color": "oklch(100% 0 0 / 0.21961)",
+          "inset": true
+        },
+        {
+          "x": "-1px",
+          "y": "0",
+          "blur": "0",
+          "spread": "0",
+          "color": "oklch(100% 0 0 / 0.14118)",
+          "inset": true
+        },
+        {
+          "x": "0",
+          "y": "1px",
+          "blur": "0",
+          "spread": "0",
+          "color": "oklch(0% 0 0 / 0.30196)",
+          "inset": true
+        },
+        {
+          "x": "1px",
+          "y": "0",
+          "blur": "0",
+          "spread": "0",
+          "color": "oklch(0% 0 0 / 0.23922)",
+          "inset": true
+        }
+      ],
+      "blur.xs": "4px",
+      "backdrop.blur.xs": "4px",
+      "blur.sm": "8px",
+      "backdrop.blur.sm": "8px",
+      "blur.md": "12px",
+      "backdrop.blur.md": "14px",
+      "blur.lg": "16px",
+      "backdrop.blur.lg": "20px",
+      "blur.xl": "24px",
+      "backdrop.blur.xl": "28px",
+      "blur.2xl": "40px",
+      "backdrop.blur.2xl": "40px",
+      "blur.3xl": "64px",
+      "backdrop.blur.3xl": "64px",
+      "color.chart.1": "oklch(78.2243% 0.124992 226.0732)",
+      "color.chart.2": "oklch(69.02262% 0.11398 240.547)",
+      "color.chart.3": "oklch(69.04603% 0.092428 187.9748)",
+      "color.chart.4": "oklch(69.00808% 0.118168 155.923)",
+      "color.chart.5": "oklch(69.01642% 0.161252 260.743)",
+      "color.chart.6": "oklch(68.9161% 0.152642 276.2464)",
+      "color.chart.7": "oklch(68.96349% 0.174112 22.7715)",
+      "color.chart.8": "oklch(78.92771% 0.124572 48.37)",
+      "space": "0.25rem",
+      "radius": "0.25rem",
+      "control.height.sm": 9,
+      "control.padding.x.sm": 3,
+      "control.height.md": 11,
+      "control.padding.x.md": 4,
+      "control.height.lg": 13,
+      "control.padding.x.lg": 5
+    }
+  }
+}

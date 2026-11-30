@@ -88,6 +88,7 @@ jobs:
       - name: Build native installers with the locked Tauri CLI
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1
         env:
+          ORIASSH_INSTALLER_IDENTITY: ${{ vars.ORIASSH_INSTALLER_IDENTITY }}
           APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && secrets.APPLE_SIGNING_IDENTITY || '' }}
         with:
           tauriScript: node scripts/release/tauri-ci.mjs

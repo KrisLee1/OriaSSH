@@ -9,6 +9,7 @@ export const ArchivedCommand = memo(function ArchivedCommand({
   block,
   index,
   deferLayout,
+  previewPositions,
   measure,
   commandFolded,
   limited,
@@ -19,6 +20,7 @@ export const ArchivedCommand = memo(function ArchivedCommand({
   focus,
 }: {
   block: CommandBlock;
+  previewPositions: Map<number, number>;
   deferLayout: boolean;
   measure?: (node: HTMLElement | null) => void;
   index: number;
@@ -74,6 +76,7 @@ export const ArchivedCommand = memo(function ArchivedCommand({
           limited={limited}
           autoLimit={autoLimit}
           blockId={block.id}
+          previewPositions={previewPositions}
         />
       )}
     </section>
@@ -90,6 +93,7 @@ export const CommandHistory = memo(function CommandHistory({
   ...controls
 }: {
   blocks: CommandBlock[];
+  previewPositions: Map<number, number>;
   pane: RefObject<HTMLDivElement | null>;
   latestCommand?: number;
   foldedCommands: ReadonlyMap<number, boolean>;

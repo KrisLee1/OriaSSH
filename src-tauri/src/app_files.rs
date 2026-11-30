@@ -9,12 +9,15 @@ pub struct Connect {
     host_id: String,
     login_id: Option<String>,
     expected_route_key: Option<String>,
+    browse_agent: Option<String>,
+    #[serde(default)]
+    browse_only: bool,
     #[serde(default)]
     secrets: BTreeMap<String, String>,
     #[serde(default)]
     remember_host_ids: Vec<String>,
 }
-fn bind(state: &Arc<AppState>, app: &tauri::AppHandle) {
+pub(super) fn bind(state: &Arc<AppState>, app: &tauri::AppHandle) {
     let app = app.clone();
     state.files.set_changed(Arc::new(move |snapshot| {
         crate::workspace::publish_files(&app, snapshot);
@@ -66,7 +69,18 @@ pub async fn file_connect(
     if !host.diagnostics.is_empty() {
         return Err("hostBlocked".into());
     }
-    let host = sessions::default_login(host, request.login_id.as_deref())?;
+    let route = if let Some(owner) = request.browse_agent.as_deref() {
+        if !request.browse_only || !scope.main() {
+            return Err("invalidRequest".into());
+        }
+        agent::directory_picker_route(&state, owner, &request.host_id, request.login_id.as_deref())?
+    } else {
+        let host = sessions::default_login(host, request.login_id.as_deref())?;
+        let mut route = resolve_jumps(&snapshot.hosts, &host)?;
+        route.push(host);
+        route
+    };
+    let host = route.last().cloned().ok_or("hostMissing")?;
     if host
         .unsupported_session_options
         .iter()
@@ -74,8 +88,6 @@ pub async fn file_connect(
     {
         return Err("sessionOptions".into());
     }
-    let mut route = resolve_jumps(&snapshot.hosts, &host)?;
-    route.push(host.clone());
     let route_key = crate::service_control::identity(&route);
     if request
         .expected_route_key
@@ -84,7 +96,11 @@ pub async fn file_connect(
     {
         return Err("routeChanged".into());
     }
-    let id = scope.session_id("files");
+    let id = scope.session_id(if request.browse_only {
+        "folder-picker"
+    } else {
+        "files"
+    });
     let cancel = if scope.main() {
         CancellationToken::new()
     } else {
@@ -129,12 +145,14 @@ pub async fn file_connect(
             route: route.iter().map(|h| h.id.clone()).collect(),
         },
     );
-    state
-        .files
-        .route_keys
-        .lock()
-        .unwrap()
-        .insert(id.clone(), route_key);
+    if !request.browse_only {
+        state
+            .files
+            .route_keys
+            .lock()
+            .unwrap()
+            .insert(id.clone(), route_key);
+    }
     if cancel.is_cancelled() {
         disconnect(&state, &id);
         state.files.sessions.lock().unwrap().remove(&id);
@@ -186,6 +204,19 @@ pub async fn file_connect(
             .ok_or("cancelled")?;
             if cancel.is_cancelled() {
                 return Err("cancelled".into());
+            }
+            if let Some(owner) = request.browse_agent.as_deref() {
+                let now = agent::directory_picker_route(
+                    &task_state,
+                    owner,
+                    &request.host_id,
+                    request.login_id.as_deref(),
+                )?;
+                if crate::service_control::identity(&now)
+                    != crate::service_control::identity(&route)
+                {
+                    return Err("routeChanged".into());
+                }
             }
             let current = task_state.snapshot();
             if !route.iter().all(|h| {
@@ -363,6 +394,9 @@ pub fn file_disconnect(
     id: String,
 ) -> Result<(), String> {
     crate::workspace::scope(&window)?.check(&id)?;
+    if id.starts_with("folder-picker:") {
+        state.files.sessions.lock().unwrap().remove(&id);
+    }
     disconnect(&state, &id);
     Ok(())
 }
@@ -371,6 +405,7 @@ pub(super) fn disconnect(state: &AppState, id: &str) {
         c.cancel();
     }
     state.files.remotes.lock().unwrap().remove(id);
+    state.files.cancel_session_deletions(id);
     state.files.release_refs(id);
     state.trust.lock().unwrap().remove(id);
     state
@@ -388,6 +423,42 @@ pub async fn file_mutate(
     check_entry(&state, &window, &id)?;
     state.allow_launch()?;
     state.files.mutate(&action, &id, &name).await
+}
+#[tauri::command]
+pub async fn file_delete_remote(
+    state: tauri::State<'_, Arc<AppState>>,
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+    ids: Vec<String>,
+) -> Result<(), String> {
+    let scope = crate::workspace::scope(&window)?;
+    let _launch = state.workers.lock().await;
+    state.allow_launch()?;
+    bind(state.inner(), &app);
+    let entries = ids
+        .iter()
+        .map(|id| {
+            let entry = state.files.entry(id)?;
+            scope.check(entry.session.as_deref().ok_or("invalidRequest")?)?;
+            Ok(entry)
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    state.files.submit_delete(
+        scope.session_id("mutation"),
+        entries,
+        scope.lifetime.child_token(),
+    )
+}
+
+#[tauri::command]
+pub fn file_cancel_delete(
+    state: tauri::State<Arc<AppState>>,
+    window: tauri::WebviewWindow,
+    operation: String,
+) -> Result<(), String> {
+    crate::workspace::scope(&window)?.check(&operation)?;
+    state.files.cancel_delete(&operation);
+    Ok(())
 }
 #[tauri::command]
 pub async fn file_pick(window: tauri::WebviewWindow, folder: bool) -> Result<Vec<String>, String> {

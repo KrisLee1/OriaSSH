@@ -120,7 +120,7 @@ function ToastIcon({ type }: { type?: string }) {
   );
 }
 function ToastList({ closeLabel }: { closeLabel: string }) {
-  const { toasts } = useToastManager<{ icon?: ReactNode }>();
+  const { toasts } = useToastManager<{ icon?: ReactNode; actions?: ReactNode }>();
   return toasts.map((item) => (
     <Toast key={item.id} toast={item}>
       <ToastContent>
@@ -128,6 +128,7 @@ function ToastList({ closeLabel }: { closeLabel: string }) {
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <ToastTitle />
           <ToastDescription />
+          {item.data?.actions}
         </div>
         <ToastAction />
         <ToastClose aria-label={closeLabel} />

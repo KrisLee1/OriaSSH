@@ -1,4 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
+export type DeleteProgress = {
+  canCancel: boolean;
+  discovered: number;
+  deleted: number;
+  path: string;
+};
 export type Entry = {
   id: string;
   name: string;
@@ -28,6 +34,7 @@ export type Session = {
   error: string | null;
   route: string[];
 };
+export const isFolderPickerSession = (id: string) => id.startsWith("folder-picker:");
 export type RemoteEndpoint = {
   hostId: string;
   hostName: string;
@@ -36,6 +43,8 @@ export type RemoteEndpoint = {
   route: string[];
 };
 export type Task = {
+  agentName?: string;
+  deletion?: DeleteProgress;
   id: string;
   hostId: string;
   hostName: string;
@@ -91,7 +100,8 @@ export type TextDocument = {
   modified: number;
 };
 export const canClearTransfer = (t: Task) =>
-  ["completed", "partial", "cancelled", "failed"].includes(t.phase) &&
+  (["completed", "partial", "cancelled", "failed"].includes(t.phase) ||
+    (t.direction === "delete" && t.phase === "interrupted")) &&
   !t.temp &&
   !t.directPending &&
   !t.commitSource &&
@@ -128,9 +138,11 @@ export const api = {
     rememberHostIds: string[] = [],
     loginId?: string,
     expectedRouteKey?: string,
+    browseOnly = false,
+    browseAgent?: string,
   ) =>
     invoke<string>("file_connect", {
-      request: { hostId, secrets, rememberHostIds, loginId, expectedRouteKey },
+      request: { hostId, secrets, rememberHostIds, loginId, expectedRouteKey, browseOnly, browseAgent },
     }),
   disconnect: (id: string) => invoke("file_disconnect", { id }),
   list: (session: string | null, path: string) =>
@@ -164,6 +176,8 @@ export const api = {
     }),
   mutate: (action: string, id: string, name = "") =>
     invoke("file_mutate", { action, id, name }),
+  deleteRemote: (ids: string[]) => invoke<void>("file_delete_remote", { ids }),
+  cancelDelete: (operation: string) => invoke<void>("file_cancel_delete", { operation }),
   pick: (folder = false) => invoke<string[]>("file_pick", { folder }),
   preview: (id: string, expanded = false) =>
     invoke<ArrayBuffer>("file_preview", { id, expanded }),

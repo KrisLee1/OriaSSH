@@ -260,6 +260,11 @@ pub async fn run_with_password_observer(
             notify(r);
             break;
         }
-        request.run_id = uuid::Uuid::new_v4().to_string();
+        let next = uuid::Uuid::new_v4().to_string();
+        request.run_id = request
+            .run_id
+            .rsplit_once(':')
+            .map(|(prefix, _)| format!("{prefix}:{next}"))
+            .unwrap_or(next);
     }
 }

@@ -54,7 +54,6 @@ fn owner(id: &str) -> &str {
 struct Document {
     scope: Scope,
     channel: Option<Channel<Update>>,
-    preferred: Option<String>,
 }
 #[derive(Default)]
 pub struct Workspaces {
@@ -68,7 +67,6 @@ pub enum Update {
         hosts: Vec<model::Host>,
         #[serde(rename = "addedHostIds")]
         added_host_ids: Vec<String>,
-        preferred: Option<String>,
         revision: u64,
     },
     Terminals(Vec<terminal::Session>),
@@ -91,7 +89,6 @@ impl Workspaces {
                         },
                         lifetime: CancellationToken::new(),
                     },
-                    preferred: previous.as_ref().and_then(|d| d.preferred.clone()),
                     channel: None,
                 },
             );
@@ -104,6 +101,11 @@ impl Workspaces {
     fn file_view(&self, scope: &Scope, mut snapshot: files::Snapshot) -> files::Snapshot {
         let docs = self.documents.lock().unwrap();
         snapshot.sessions.retain(|s| owner(&s.id) == scope.owner);
+        for task in &mut snapshot.tasks {
+            if let Some(progress) = &mut task.deletion {
+                progress.can_cancel = scope.owns(&task.session_id) && task.phase == "deleting";
+            }
+        }
         snapshot.conflict_ids = Some(
             snapshot
                 .tasks
@@ -119,12 +121,12 @@ impl Workspaces {
         );
         snapshot
     }
-    fn subscribers(&self) -> Vec<(Scope, Channel<Update>, Option<String>)> {
+    fn subscribers(&self) -> Vec<(Scope, Channel<Update>)> {
         self.documents
             .lock()
             .unwrap()
             .values()
-            .filter_map(|d| Some((d.scope.clone(), d.channel.clone()?, d.preferred.clone())))
+            .filter_map(|d| Some((d.scope.clone(), d.channel.clone()?)))
             .collect()
     }
 }
@@ -163,7 +165,7 @@ pub fn scope(window: &WebviewWindow) -> Result<Scope, String> {
         .map(|d| d.scope.clone())
         .ok_or_else(|| "unauthorizedWindow".into())
 }
-fn hosts(snapshot: &model::Snapshot, preferred: Option<String>) -> Update {
+fn hosts(snapshot: &model::Snapshot) -> Update {
     let ids = &snapshot.added_host_ids;
     Update::Hosts {
         hosts: snapshot
@@ -173,19 +175,7 @@ fn hosts(snapshot: &model::Snapshot, preferred: Option<String>) -> Update {
             .cloned()
             .collect(),
         added_host_ids: ids.clone(),
-        preferred: preferred.filter(|id| ids.contains(id)),
         revision: snapshot.revision,
-    }
-}
-pub fn preferred(app: &AppHandle, label: &str, host: String) {
-    if let Some(doc) = app
-        .state::<Workspaces>()
-        .documents
-        .lock()
-        .unwrap()
-        .get_mut(label)
-    {
-        doc.preferred = Some(host);
     }
 }
 pub fn publish_hosts(app: &AppHandle, snapshot: &model::Snapshot) {
@@ -208,12 +198,12 @@ pub fn publish_hosts(app: &AppHandle, snapshot: &model::Snapshot) {
         }
         *last = Some(picker);
     }
-    for (_, channel, preferred) in subscribers {
-        let _ = channel.send(hosts(snapshot, preferred));
+    for (_, channel) in subscribers {
+        let _ = channel.send(hosts(snapshot));
     }
 }
 pub fn publish_terminals(app: &AppHandle, sessions: Vec<terminal::Session>) {
-    for (scope, channel, _) in app.state::<Workspaces>().subscribers() {
+    for (scope, channel) in app.state::<Workspaces>().subscribers() {
         let _ = channel.send(Update::Terminals(
             sessions
                 .iter()
@@ -240,7 +230,7 @@ pub fn files_for(
 }
 pub fn publish_files(app: &AppHandle, snapshot: files::Snapshot) {
     let workspaces = app.state::<Workspaces>();
-    for (scope, channel, _) in workspaces.subscribers() {
+    for (scope, channel) in workspaces.subscribers() {
         let _ = channel.send(Update::Files(
             workspaces.file_view(&scope, snapshot.clone()),
         ));
@@ -267,7 +257,7 @@ pub fn vnc_workspace_watch(
 ) -> Result<(), String> {
     let scope = scope(&window)?;
     let registry = window.state::<Workspaces>();
-    let preferred = {
+    {
         let mut docs = registry.documents.lock().unwrap();
         let doc = docs
             .get_mut(window.label())
@@ -275,10 +265,9 @@ pub fn vnc_workspace_watch(
             .ok_or("staleSession")?;
         doc.channel = Some(updates.clone());
         *registry.last_hosts.lock().unwrap() = None;
-        doc.preferred.clone()
     };
     updates
-        .send(hosts(&state.snapshot(), preferred))
+        .send(hosts(&state.snapshot()))
         .map_err(|e| e.to_string())?;
     updates
         .send(Update::Terminals(state.workspace_terminals(&scope)))

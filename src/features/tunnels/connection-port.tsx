@@ -1,5 +1,11 @@
 import { Handle } from "@xyflow/react";
-import { useEffect, useRef, useState, type ComponentProps } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+} from "react";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { wireTravelMs } from "./wire-power";
 
@@ -36,10 +42,39 @@ export function ConnectionPort({
     timers.current.add(id);
     // Queue each emission once. Delivery updates only the receiving rim.
   }, [target, reduced, listening]);
-  return (
-    <Handle
-      {...props}
-      data-listening={(target && !reduced ? arrived : listening) || undefined}
-    />
-  );
+  const lit = target && !reduced ? arrived : listening;
+  const handle = useRef<HTMLDivElement>(null);
+  const { position, style } = props;
+  useLayoutEffect(() => {
+    const port = handle.current;
+    const card = port?.closest<HTMLElement>(".tunnel-card");
+    if (!lit || !port || !card) return;
+    const horizontal = position === "top" || position === "bottom";
+    // The glow is painted in a frame rotated to face the outgoing wire.
+    const reverse = position === "bottom" || position === "left";
+    const measure = () => {
+      const bounds = card.getBoundingClientRect();
+      const dot = port.getBoundingClientRect();
+      const length = horizontal ? card.offsetWidth : card.offsetHeight;
+      const screenLength = horizontal ? bounds.width : bounds.height;
+      if (!length || !screenLength) return;
+      const center = horizontal
+        ? dot.left + dot.width / 2 - bounds.left
+        : dot.top + dot.height / 2 - bounds.top;
+      const along = (center * length) / screenLength;
+      const radius =
+        parseFloat(getComputedStyle(card).borderTopLeftRadius) || 0;
+      const start = Math.max(0, along - radius);
+      const end = Math.max(0, length - along - radius);
+      port.style.setProperty("--rim-before", (reverse ? end : start) + "px");
+      port.style.setProperty("--rim-after", (reverse ? start : end) + "px");
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(card);
+    if (port.offsetParent && port.offsetParent !== card)
+      observer.observe(port.offsetParent);
+    return () => observer.disconnect();
+  }, [lit, position, style?.left, style?.top]);
+  return <Handle {...props} ref={handle} data-listening={lit || undefined} />;
 }

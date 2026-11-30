@@ -8,6 +8,10 @@ fn loopback(host: &str) -> bool {
         || host.to_ascii_lowercase().ends_with(".localhost")
 }
 
+pub(crate) fn remote_loopback(rule: &Rule) -> bool {
+    rule.kind == ForwardKind::R && loopback(&rule.bind_address)
+}
+
 fn authority(host: &str) -> Result<String, String> {
     if let Ok(ip) = host.parse::<IpAddr>() {
         return Ok(match ip {
@@ -92,29 +96,39 @@ pub fn linked_service_url(
     runtime: &Runtime,
     protocol: DirectProtocol,
 ) -> Result<String, String> {
-    if rule.kind != ForwardKind::L
-        || !service.host_ids.contains(&rule.host_id)
+    if !linked_service_matches(services, service, rule, host)
         || service
             .direct_protocol
             .is_some_and(|saved| saved != protocol)
     {
         return Err("staleAction".into());
     }
-    if !service.rule_ids.contains(&rule.id) {
-        // Older L rules are grouped with the unique matching port on this host.
-        let local_target = rule.target_host.eq_ignore_ascii_case(&host.address)
-            || rule.target_host.eq_ignore_ascii_case("localhost")
-            || matches!(rule.target_host.as_str(), "127.0.0.1" | "::1");
-        let conflict = services.iter().any(|other| {
+    forwarded_url(rule, host, runtime, protocol)
+}
+
+pub(crate) fn linked_service_matches(
+    services: &[crate::commands::Service],
+    service: &crate::commands::Service,
+    rule: &Rule,
+    host: &Host,
+) -> bool {
+    if rule.kind != ForwardKind::L || !service.host_ids.contains(&rule.host_id) {
+        return false;
+    }
+    if service.rule_ids.contains(&rule.id) {
+        return true;
+    }
+    // Older L rules are grouped with the unique matching port on this host.
+    let local_target = rule.target_host.eq_ignore_ascii_case(&host.address)
+        || rule.target_host.eq_ignore_ascii_case("localhost")
+        || matches!(rule.target_host.as_str(), "127.0.0.1" | "::1");
+    local_target
+        && service.port == Some(rule.target_port)
+        && !services.iter().any(|other| {
             other.id != service.id
                 && other.host_ids.contains(&rule.host_id)
                 && (other.rule_ids.contains(&rule.id) || other.port == service.port)
-        });
-        if !local_target || service.port != Some(rule.target_port) || conflict {
-            return Err("staleAction".into());
-        }
-    }
-    forwarded_url(rule, host, runtime, protocol)
+        })
 }
 
 pub(crate) fn forwarded_url(
@@ -139,7 +153,7 @@ pub(crate) fn forwarded_url(
             address => address,
         },
         ForwardKind::R => {
-            if loopback(&rule.bind_address) {
+            if remote_loopback(rule) {
                 return Err(crate::native_message::plain("serviceRemoteLoopback"));
             }
             match rule.bind_address.as_str() {

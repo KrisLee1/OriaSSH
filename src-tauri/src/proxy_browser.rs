@@ -4,22 +4,43 @@ use std::path::Path;
 #[cfg(any(windows, target_os = "macos", test))]
 use std::path::PathBuf;
 
-#[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Browser {
     Edge,
     Chrome,
     Firefox,
 }
-#[cfg(any(windows, target_os = "macos", test))]
 impl Browser {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Edge => "Edge",
             Self::Chrome => "Chrome",
             Self::Firefox => "Firefox",
         }
     }
+}
+
+pub(crate) fn service_url(
+    rule: &Rule,
+    service: &crate::commands::Service,
+) -> Result<String, String> {
+    if rule.kind != ForwardKind::D
+        || !service.rule_ids.contains(&rule.id)
+        || !service.host_ids.contains(&rule.host_id)
+    {
+        return Err("serviceUnbound".into());
+    }
+    let port = service
+        .port
+        .filter(|port| *port != 0)
+        .ok_or("servicePort")?;
+    let scheme = match service.direct_protocol {
+        None | Some(crate::service::DirectProtocol::Http) => "http",
+        Some(crate::service::DirectProtocol::Https) => "https",
+        _ => return Err("serviceProxyWebOnly".into()),
+    };
+    Ok(format!("{scheme}://127.0.0.1:{port}/"))
 }
 
 pub fn endpoint(rule: &Rule, active: &Rule, runtime: &Runtime) -> Result<String, String> {

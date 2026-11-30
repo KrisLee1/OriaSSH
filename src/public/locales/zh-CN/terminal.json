@@ -1,4 +1,7 @@
 {
+  "agentRequestsInput": "{{name}} 正在等你输入",
+  "agentDraft": "Agent 待执行命令",
+  "takeOverAgent": "停止{{name}}使用",
   "detachPane": "拖动面板，或点击移回标签栏",
   "savedCommands": "已保存的命令",
   "saveCommand": "保存命令",
@@ -52,11 +55,10 @@
   "reconnect": "重新连接",
   "loading": "正在加载终端…",
   "empty": "从 SSH 主机打开终端，或在这里查看命令输出。",
-  "connectHint": "仅在主动操作时连接。每个终端使用独立的 SSH 连接。",
-  "closeHint": "断开此交互会话？远端进程可能继续运行，此操作不会停止远程服务。",
   "trust": "信任主机",
   "trustHint": "请与服务器管理员核对该指纹。",
   "tools": "终端工具",
+  "sudoPasswordHint": "请输入密码",
   "input": "终端输入",
   "copy": "复制",
   "paste": "粘贴",
@@ -120,7 +122,10 @@
     "terminalRequired": "请选择匹配的执行方式。",
     "stillRunning": "请等待会话断开。",
     "hostUsedByTerminal": "此主机正被活动终端使用。",
-    "cleanup": "会话清理失败。"
+    "cleanup": "会话清理失败。",
+    "invalid_panes": "终端布局无效。请关闭一个终端后重试。",
+    "session_unavailable": "会话已变化，请新建会话。",
+    "unknown_session": "会话已不存在。"
   },
   "phase": {
     "connecting": "连接中",
@@ -146,5 +151,8 @@
   "resizeWidth": "调整面板宽度（左/右方向键）",
   "closeSearch": "关闭查找",
   "remoteUnknownShort": "远端状态未知",
-  "screenReaderOutputLimit": "终端输出过多，已暂停逐行朗读。请导航到输出内容继续阅读。"
+  "screenReaderOutputLimit": "终端输出过多，已暂停逐行朗读。请导航到输出内容继续阅读。",
+  "delegateTerminal": "交给 {{name}}",
+  "shareHistory": "与 {{name}} 共享命令记录",
+  "stopSharingHistory": "停止与 {{name}} 共享记录"
 }

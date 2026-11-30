@@ -36,6 +36,12 @@ export function collect(platform, output) {
     const arch = spec.arch === 'aarch64' ? 'aarch64' : 'x64';
     const dmg = path.join(bundle, 'dmg', `OriaSSH_${version}_${arch}.dmg`);
     copy(dmg); copy(dmg.replace(/\.dmg$/, '.zip'));
+    const installer = dmg.replace(/\.dmg$/, '.pkg');
+    if (fs.existsSync(installer)) {
+      run('spctl', ['--assess', '--type', 'install', installer], { env: clean });
+      run('bash', [path.join(root, 'scripts/release/stapler.sh'), 'validate', installer], { env: clean });
+      copy(installer);
+    }
     updater = path.join(output, `OriaSSH_${version}_${spec.arch}.app.tar.gz`);
     // The updater strips one leading directory from every entry. AppleDouble
     // sidecar entries must not appear as unrelated roots in this archive.

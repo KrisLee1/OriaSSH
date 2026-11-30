@@ -85,6 +85,9 @@ async function checkPreviewFade(el, top, bottom) {
           el.clientHeight,
           style.getPropertyValue("--scroll-fade-t"),
           style.getPropertyValue("--scroll-fade-b"),
+          el.className,
+          el.isConnected,
+          document.activeElement?.className,
         ];
       const active = (edge) =>
         parseFloat(style.getPropertyValue("--scroll-fade-" + edge)) > 0.1;
@@ -408,6 +411,34 @@ async function verifyCommandHistory(shell) {
       " 40 successive commands, nonblank history jumps with virtualized output",
   );
 }
+async function verifyWrappedPipeline() {
+  const marker = "visible-first-row";
+  const pipeline = "printf '%s\\n' " + marker + " |\n  grep -E 'visible|" +
+    "long-pattern-".repeat(16) + "'; sleep 1";
+  const input = editor();
+  setValue(input, pipeline);
+  await sleep(25);
+  key(input, "Enter");
+  let geometry;
+  await until(() => {
+    const block = visible(".shell-current-block[data-live-output]").at(-1);
+    const row = Array.from(block?.querySelectorAll(".xterm-rows > div") ?? [])
+      .find((line) => line.textContent.trim() === marker);
+    if (!row) return false;
+    const box = row.getBoundingClientRect();
+    const header = block.querySelector(".shell-sticky").getBoundingClientRect();
+    const hit = document.elementFromPoint(box.x + 4, box.y + box.height / 2);
+    geometry = [box.top, header.bottom, hit?.className, input.closest(".shell-transcript")?.scrollTop];
+    return box.top >= header.bottom - 1 && block.querySelector(".xterm-screen").contains(hit);
+  }, "first live output row below the wrapped pipeline and reachable by mouse")
+    .catch(error => { throw Error(error.message + " geometry=" + JSON.stringify(geometry)); });
+  await until(() => editor() && editor() !== input, "completed pipeline");
+  const archived = visible(".shell-block").at(-1);
+  const archivedOutput = archived?.querySelector(".shell-output-text")?.textContent;
+  if (archivedOutput !== marker)
+    throw Error("completed pipeline output: " + JSON.stringify(archivedOutput?.slice(0, 320)));
+}
+
 async function verifyOutput(cfg, shell) {
   const longCommand = "awk 'BEGIN {for(i=1;i<=120;i++) print i}'";
   const expectedOutput = Array.from({ length: 120 }, (_, i) =>
@@ -426,6 +457,14 @@ async function verifyOutput(cfg, shell) {
   );
   const pane = liveScreen.closest(".shell-transcript"),
     liveOwner = liveScreen.closest(".shell-current-block");
+  const slider = liveScreen.querySelector(".xterm-scrollable-element > .scrollbar.vertical > .slider");
+  if (!slider) throw Error("Missing xterm scroll thumb");
+  const target = getComputedStyle(slider);
+  const thumb = getComputedStyle(slider, "::after");
+  if (target.backgroundColor !== "rgba(0, 0, 0, 0)" || parseFloat(target.width) <= 4 ||
+      thumb.width !== "4px" || parseFloat(thumb.borderRadius) < 2 ||
+      thumb.backgroundColor === "rgba(0, 0, 0, 0)" || thumb.pointerEvents !== "none")
+    throw Error("Terminal thumb must be rounded and narrower than its drag target");
   const liveOutput = liveScreen.parentElement;
   await until(
     () => liveOutput.clientHeight > pane.clientHeight * 2,
@@ -481,11 +520,16 @@ async function verifyOutput(cfg, shell) {
     "first live row through folded preview",
   );
   await checkPreviewFade(preview, false, true);
-  await toggleOutput(liveOwner, "expand");
+  preview.scrollTop = 140;
+  await checkPreviewFade(preview, true, true);
   await until(editor, "long command finished");
   const block = visible(".shell-block").at(-1),
     preOutput = block.querySelector(".shell-output-text"),
     pinned = block.querySelector(".shell-command");
+  await until(() => Math.abs(preOutput.scrollTop - 140) < 2, "live output retains its offset when archived");
+  await toggleOutput(block, "expand");
+  if (Number(getComputedStyle(pinned).fontWeight) <= Number(getComputedStyle(preOutput).fontWeight))
+    throw Error("Submitted command must be bolder than its output");
   if (
     pinned?.textContent !== "$ " + longCommand + "; sleep 6" ||
     preOutput?.textContent !== expectedOutput
@@ -521,6 +565,8 @@ async function verifyOutput(cfg, shell) {
   preOutput.scrollTop = preOutput.scrollHeight;
   await checkPreviewFade(preOutput, true, false);
   if (!preOutput.scrollTop) throw Error("folded preview could not reach tail");
+  preOutput.scrollTop = 140;
+  await checkPreviewFade(preOutput, true, true);
   await toggleOutput(block, "expand");
   if (
     preOutput.scrollHeight > preOutput.clientHeight + 1 ||
@@ -528,9 +574,13 @@ async function verifyOutput(cfg, shell) {
   )
     throw Error("expand lost output");
   await toggleOutput(block, "collapse");
+  await until(() => Math.abs(preOutput.scrollTop - 140) < 2, "archived output restores its reading position on refold");
   await foldCommand(block, true);
+  const summary = block.querySelector(".shell-summary");
+  if (Number(getComputedStyle(summary).fontWeight) < 700) throw Error("Folded command lost emphasis");
   await foldCommand(block, false);
   const restoredPreview = block.querySelector(".shell-output-text");
+  await until(() => restoredPreview && Math.abs(restoredPreview.scrollTop - 140) < 2, "folding the command preserves its output offset");
   if (
     !restoredPreview?.classList.contains("scroll-fade") ||
     restoredPreview.textContent !== expectedOutput ||
@@ -691,6 +741,7 @@ async function verifyOutput(cfg, shell) {
     () => editor() && !fullscreen.hasAttribute("data-fullscreen"),
     "Vim exited back to editor",
   );
+  await verifyWrappedPipeline();
   await report(
     shell +
       " command folding and independent preview state, shared top and bottom scroll fades, full Vim screen, isolated copy for folded, latest and draft blocks",
@@ -889,7 +940,12 @@ function closeSelectedTab() {
 }
 async function verifyForegroundClose(session) {
   const input = editor();
-  setValue(input, "sleep 60");
+  setValue(
+    input,
+    session.local
+      ? "python3 -c \"import getpass; getpass.getpass('Password:')\""
+      : "sleep 60",
+  );
   await sleep(35);
   key(input, "Enter");
   await until(
@@ -897,6 +953,22 @@ async function verifyForegroundClose(session) {
     "foreground command",
   );
   if (session.local) {
+    const prompt = await until(
+      () => visible(".shell-sudo-prompt").at(-1),
+      "local password prompt",
+    );
+    const hint = prompt.querySelector(".shell-sudo-entry span");
+    const mask = prompt.querySelector("i");
+    if (hint.hidden || mask.textContent || prompt.querySelector("bdi").textContent)
+      throw Error("unexpected empty password prompt");
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", crypto.randomUUID().slice(0, 4));
+    const terminalInput = prompt.closest(".xterm").querySelector("textarea");
+    terminalInput.focus();
+    terminalInput.dispatchEvent(
+      new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+    );
+    await until(() => hint.hidden && mask.textContent === "••••", "local password dots");
     await until(
       () =>
         ipc("local_terminal_foreground", {
@@ -1490,7 +1562,10 @@ async function verify(cfg, shell) {
         " copy disabled=" +
         copyItem.hasAttribute("data-disabled"),
     );
-  copyItem.click();
+  if (cfg.pointer) {
+    const box = copyItem.getBoundingClientRect();
+    await gesture([box.left + box.width / 2, box.top + box.height / 2]);
+  } else copyItem.click();
   await until(
     () => copied === expected,
     "exact selected command and output copied",

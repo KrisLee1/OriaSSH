@@ -4,13 +4,13 @@ import { useTranslation } from "react-i18next";
 import type { Host, TerminalSession } from "@/types";
 import type { Snapshot as FileSnapshot } from "@/features/files/api";
 import { Toaster } from "@/components/ui/toast";
+import { formatNativeMessage } from "@/lib/native-message";
 import { FileWorkspaceProvider } from "@/features/files/file-workspace";
 import { TerminalWorkspaceProvider } from "@/features/terminal/terminal-workspace";
 
 type Hosts = {
   hosts: Host[];
   addedHostIds: string[];
-  preferred: string | null;
   revision: number;
 };
 type Update =
@@ -21,12 +21,11 @@ type Update =
 
 export const VncHostsReady = createContext(false);
 
-export function VncWorkspaces({ children }: { children: ReactNode }) {
-  const { t } = useTranslation("terminal");
+export function VncWorkspaces({ preferred, children }: { preferred: string | null; children: ReactNode }) {
+  const { t } = useTranslation();
   const [hosts, setHosts] = useState<Hosts>({
     hosts: [],
     addedHostIds: [],
-    preferred: null,
     revision: -1,
   });
   const [terminals, setTerminals] = useState<TerminalSession[]>([]);
@@ -39,7 +38,7 @@ export function VncWorkspaces({ children }: { children: ReactNode }) {
   const [error, setError] = useState("");
   const [chosenHost, setChosenHost] = useState("");
   const preferredHost =
-    hosts.preferred ??
+    (preferred && hosts.addedHostIds.includes(preferred) ? preferred : null) ??
     (hosts.addedHostIds.includes(chosenHost) ? chosenHost : undefined);
   useEffect(() => {
     let live = true;
@@ -92,10 +91,10 @@ export function VncWorkspaces({ children }: { children: ReactNode }) {
         </VncHostsReady.Provider>
         {error && (
           <div role="alert" className="vnc-error">
-            {error}
+            {formatNativeMessage(error)}
           </div>
         )}
-        <Toaster closeLabel={t("cancel")} />
+        <Toaster closeLabel={t("modal.close")} />
       </FileWorkspaceProvider>
     </TerminalWorkspaceProvider>
   );

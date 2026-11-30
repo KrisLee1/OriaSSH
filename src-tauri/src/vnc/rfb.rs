@@ -83,16 +83,32 @@ async fn bytes(
     reader.read_exact(&mut data).await?;
     Ok(data)
 }
-async fn discard_reason(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<()> {
+async fn refusal_key(
+    stream: &mut (impl AsyncRead + Unpin),
+    fallback: &'static str,
+) -> io::Result<&'static str> {
     let n = stream.read_u32().await?;
-    bytes(stream, n as usize, 4096, "ConnectionFailed.reasonLength").await?;
-    Ok(())
+    let mut reason = bytes(stream, n as usize, 4096, "ConnectionFailed.reasonLength").await?;
+    // Only surface recognized categories. A server controls this string.
+    reason.make_ascii_lowercase();
+    let reason = reason.trim_ascii();
+    Ok(match reason.strip_suffix(b".").unwrap_or(reason) {
+        b"too many security failures" | b"too many authentication attempts" => "vncTooManyAttempts",
+        b"no password configured" => "vncNoServerPassword",
+        b"the server is already in use" => "vncServerInUse",
+        b"connection rejected by local user"
+        | b"another connection is currently being queried"
+        | b"unable to query the local user to accept the connection"
+        | b"the attempt to prompt the user to accept the connection failed" => "vncApprovalFailed",
+        b"connection rejected" | b"connection rejected by user" => "vncServerRefused",
+        _ => fallback,
+    })
 }
 async fn refused<T>(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<T> {
-    discard_reason(stream).await?;
+    let key = refusal_key(stream, "vncServerRefused").await?;
     Err(io::Error::new(
         io::ErrorKind::ConnectionAborted,
-        crate::native_message::plain("vncServerRefused"),
+        crate::native_message::plain(key),
     ))
 }
 
@@ -209,13 +225,22 @@ async fn initialize<S: AsyncRead + AsyncWrite + Unpin>(
     if auth == 2 || minor == 8 {
         match s.read_u32().await? {
             0 => {}
-            1 | 2 => {
-                // The status is definitive. Some servers omit or misframe the
-                // optional explanation; we close this failed session immediately.
-                let key = if auth == 2 {
-                    "vncAuthentication"
+            status @ (1 | 2) => {
+                let fallback = match (status, auth) {
+                    (2, _) => "vncTooManyAttempts",
+                    (_, 2) => "vncAuthentication",
+                    _ => "vncServerRefused",
+                };
+                // RFB 3.8 adds a reason after a failure. Some implementations
+                // omit it or leave the socket open. Preserve the status in either case.
+                let key = if minor == 8 && status == 1 {
+                    tokio::time::timeout(Duration::from_millis(500), refusal_key(s, fallback))
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .unwrap_or(fallback)
                 } else {
-                    "vncServerRefused"
+                    fallback
                 };
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,

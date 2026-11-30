@@ -1,16 +1,16 @@
+import { AgentAccess } from "@/features/agent/access";
 import { useId, useRef, useState, type ReactNode } from "react";
 import { Tabs as TabsPrimitive } from "@base-ui/react/tabs";
 import {
   ArrowDownToLineIcon,
   ArrowUpFromLineIcon,
-  ChevronRightIcon,
   FileJsonIcon,
   FolderOutputIcon,
   KeyRoundIcon,
+  BotIcon,
   NetworkIcon,
   SlidersHorizontalIcon,
   SquareTerminalIcon,
-  type LucideIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { ParameterTitle } from "@/components/parameter-field";
@@ -40,11 +40,13 @@ import * as bridge from "@/lib/bridge";
 import type { ConfigExportMode, Snapshot } from "@/types";
 import { AppearanceSettings, WindowSettings } from "./appearance-settings";
 import { VncClientSetting } from "./vnc-client-setting";
+import { SettingsAction, SettingsSection, panelClassName } from "./settings-section";
 import "./settings-dialog.css";
 
 const categories = [
   { value: "general", label: "settingsGeneral", icon: SlidersHorizontalIcon },
   { value: "connection", label: "settingsConnection", icon: NetworkIcon },
+  { value: "agent", label: "agentAccess.title", icon: BotIcon },
   { value: "credentials", label: "settingsCredentials", icon: KeyRoundIcon },
   { value: "terminal", label: "workspace", icon: SquareTerminalIcon },
   {
@@ -55,9 +57,6 @@ const categories = [
 ] as const;
 
 export type SettingsCategory = (typeof categories)[number]["value"];
-
-const panelClassName =
-  "settings-section-panel themed-surface gap-0 divide-y divide-border-strong/15 overflow-hidden rounded-xl";
 
 type SettingsActionRunner = (task: () => Promise<unknown>) => Promise<boolean>;
 type EditorActivity = "idle" | "editing" | "saving";
@@ -192,6 +191,9 @@ export function SettingsDialog({
               />
             </SettingsSection>
           </SettingsTab>
+          <SettingsTab value="agent">
+            <AgentAccess allHosts={data.hosts} hosts={data.hosts.filter(h => !h.hidden && data.addedHostIds?.includes(h.id))} />
+          </SettingsTab>
           <SettingsTab value="credentials">
             <CredentialManager
               data={data}
@@ -206,19 +208,19 @@ export function SettingsDialog({
           <SettingsTab value="configuration">
             <div className={panelClassName}>
               <SettingsAction
-                icon={ArrowDownToLineIcon}
+                icon={<ArrowDownToLineIcon aria-hidden="true" />}
                 title={t("importConfig")}
                 disabled={desktopDisabled}
                 onClick={onImport}
               />
               <SettingsAction
-                icon={FolderOutputIcon}
+                icon={<FolderOutputIcon aria-hidden="true" />}
                 title={t("exportWorkspace")}
                 disabled={desktopDisabled}
                 onClick={() => onExport("migration")}
               />
               <SettingsAction
-                icon={ArrowUpFromLineIcon}
+                icon={<ArrowUpFromLineIcon aria-hidden="true" />}
                 title={t("exportSelected")}
                 disabled={desktopDisabled}
                 onClick={() => onExport("share")}
@@ -244,51 +246,6 @@ function SettingsTab({
         {children}
       </ResponsiveModalBody>
     </TabsContent>
-  );
-}
-
-function SettingsSection({
-  title,
-  children,
-}: {
-  title: string;
-  children: ReactNode;
-}) {
-  return (
-    <section className="grid min-w-0 gap-2">
-      <h3 className="settings-dialog-section-title">{title}</h3>
-      {children}
-    </section>
-  );
-}
-
-function SettingsAction({
-  icon: Icon,
-  title,
-  disabled,
-  onClick,
-}: {
-  icon: LucideIcon;
-  title: string;
-  disabled: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      className="settings-dialog-action h-auto w-full justify-start gap-3 rounded-none px-3 py-2.5 text-start whitespace-normal"
-      aria-label={title}
-      aria-haspopup="dialog"
-      disabled={disabled}
-      onClick={onClick}
-    >
-      <span className="settings-dialog-action-icon">
-        <Icon aria-hidden="true" />
-      </span>
-      <span className="min-w-0 flex-1">{title}</span>
-      <ChevronRightIcon className="text-muted-foreground" aria-hidden="true" />
-    </Button>
   );
 }
 

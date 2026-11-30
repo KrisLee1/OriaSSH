@@ -4,6 +4,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ReactElement,
   type ReactNode,
 } from "react";
 import {
@@ -40,6 +41,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { formatNativeMessage } from "@/lib/native-message";
 import * as bridge from "@/lib/bridge";
 import type { Host, LoginIdentity, Snapshot } from "@/types";
@@ -62,11 +64,42 @@ const newCredential = (): LoginIdentity => ({
   identityFiles: [],
 });
 
+function CredentialDeleteHint({ id, reason, button }: {
+  id: string;
+  reason: string;
+  button: ReactElement;
+}) {
+  const [open, setOpen] = useState(false);
+  useLayoutEffect(() => {
+    if (!open) return;
+    // Close the tooltip before Escape reaches the enclosing settings dialog.
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+    };
+    window.addEventListener("keydown", dismiss, true);
+    return () => window.removeEventListener("keydown", dismiss, true);
+  }, [open]);
+
+  return (
+    <>
+      <span id={`${id}-reason`} hidden>{reason}</span>
+      <Tooltip open={open} onOpenChange={setOpen}>
+        <TooltipTrigger id={id} render={button} onFocus={() => setOpen(true)} />
+        <TooltipContent role="tooltip">{reason}</TooltipContent>
+      </Tooltip>
+    </>
+  );
+}
+
 function CredentialRow({
   id,
   login,
   hostNames,
   hostScoped = false,
+  deleteBlock,
   disabled,
   onEdit,
   onDelete,
@@ -75,6 +108,7 @@ function CredentialRow({
   login: LoginIdentity;
   hostNames: string[];
   hostScoped?: boolean;
+  deleteBlock?: "linked" | "undo";
   disabled: boolean;
   onEdit: () => void;
   onDelete?: () => void;
@@ -83,6 +117,30 @@ function CredentialRow({
   const name = login.label || login.user;
   const hostText = hostNames.join(", ");
   const hostLabel = t("credentialLinkedHosts", { hosts: hostText });
+  const deleteReason = hostScoped
+    ? t("credentialDeleteHostScoped")
+    : deleteBlock === "undo"
+      ? t("credentialDeleteUndo")
+      : deleteBlock === "linked"
+        ? t("credentialDeleteLinked")
+        : undefined;
+  const deleteButton = (
+    <Button
+      id={`${id}-delete`}
+      type="button"
+      size="icon-sm"
+      variant="ghost"
+      className="credential-row-delete"
+      aria-label={t("deleteCredentialNamed", { name: loginLabel(login) })}
+      aria-describedby={deleteReason ? `${id}-delete-reason` : undefined}
+      title={deleteReason ? undefined : t("deleteCredential")}
+      disabled={disabled || !!deleteReason}
+      focusableWhenDisabled={!!deleteReason}
+      onClick={onDelete}
+    >
+      <Trash2Icon aria-hidden="true" />
+    </Button>
+  );
   return (
     <Item role="listitem" size="sm" className="credential-row">
       <ItemMedia
@@ -133,21 +191,9 @@ function CredentialRow({
         >
           <PencilIcon aria-hidden="true" />
         </Button>
-        {onDelete && (
-          <Button
-            id={`${id}-delete`}
-            type="button"
-            size="icon-sm"
-            variant="ghost"
-            className="credential-row-delete"
-            aria-label={t("deleteCredentialNamed", { name: loginLabel(login) })}
-            title={t("deleteCredential")}
-            disabled={disabled}
-            onClick={onDelete}
-          >
-            <Trash2Icon aria-hidden="true" />
-          </Button>
-        )}
+        {deleteReason ? (
+          <CredentialDeleteHint id={`${id}-delete`} reason={deleteReason} button={deleteButton} />
+        ) : deleteButton}
       </ItemActions>
     </Item>
   );
@@ -340,19 +386,19 @@ export function CredentialManager({
     value,
     label: t(key),
   }));
-  const addingInModal = !close && !!editor?.creating;
+  const editorInModal = !close && !!editor;
   const title = t(
     editor
-      ? editor.hostId || original
-        ? "editCredential"
-        : "newCredential"
+      ? editor.creating
+        ? "newCredential"
+        : "editCredential"
       : deleting
         ? "deleteCredential"
         : "credentialManager",
   );
 
-  const Actions = close || addingInModal ? ModalActions : CredentialPageActions;
-  const showingList = (!editor && !deleting) || addingInModal;
+  const Actions = close || editorInModal ? ModalActions : CredentialPageActions;
+  const showingList = (!editor && !deleting) || editorInModal;
   const addAction = showingList && (
     <Button
       id={`${id}-add`}
@@ -394,6 +440,8 @@ export function CredentialManager({
                   const linkedHosts = hosts.filter((host) =>
                     host.credentialIds?.includes(login.id),
                   );
+                  const deleteBlock = data.credentialDeleteBlocks?.[login.id]
+                    ?? (linkedHosts.length ? "linked" : undefined);
                   const actionId = `${id}-reusable-${login.id}`;
                   return (
                     <CredentialRow
@@ -401,10 +449,11 @@ export function CredentialManager({
                       key={login.id}
                       login={login}
                       hostNames={linkedHosts.map((host) => host.name)}
+                      deleteBlock={deleteBlock}
                       disabled={disabled}
                       onEdit={() => openEditor({ login }, `${actionId}-edit`)}
                       onDelete={
-                        linkedHosts.length
+                        deleteBlock
                           ? undefined
                           : () => {
                               returnFocus.current = `${actionId}-delete`;
@@ -664,15 +713,15 @@ export function CredentialManager({
     <div className="credential-manager-page">
       <div className="credential-manager-page-header">
         <div>
-          <h3 id={addingInModal ? undefined : `${id}-title`}>
+          <h3 id={editorInModal ? undefined : `${id}-title`}>
             {showingList ? t("credentialManager") : title}
           </h3>
           {showingList && <p>{t("settingsCredentialHint")}</p>}
         </div>
         {addAction}
       </div>
-      {addingInModal ? list : body}
-      {addingInModal && (
+      {editorInModal ? list : body}
+      {editorInModal && (
         <Modal
           title={<span id={`${id}-title`}>{title}</span>}
           className="credential-manager-modal max-w-[560px] sm:max-w-[560px]"

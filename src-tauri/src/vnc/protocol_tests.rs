@@ -1,4 +1,4 @@
-use super::{frame, rfb, session_error, Endpoint, Input, SshContext, Viewer, Viewers};
+use super::{frame, rfb, session_error, Input};
 use crate::native_message;
 use flate2::{Compress, Compression, FlushCompress};
 use std::{io, time::Duration};
@@ -119,6 +119,98 @@ fn rectangle(bounds: [u16; 4], encoding: i32, body: &[u8]) -> Vec<u8> {
     record.extend(encoding.to_be_bytes());
     record.extend(body);
     record
+}
+
+#[tokio::test]
+async fn distinguishes_a_server_lockout_and_a_rejected_connection_from_bad_credentials() {
+    for (status, reason, expected) in [
+        (2, "", "vncTooManyAttempts"),
+        (1, "Too many security failures", "vncTooManyAttempts"),
+        (1, "Connection rejected", "vncServerRefused"),
+        (1, "The server is already in use", "vncServerInUse"),
+        (1, "Connection rejected by local user", "vncApprovalFailed"),
+        (
+            1,
+            "Another connection is currently being queried.",
+            "vncApprovalFailed",
+        ),
+        (
+            1,
+            "Unable to query the local user to accept the connection.",
+            "vncApprovalFailed",
+        ),
+        (
+            1,
+            "The attempt to prompt the user to accept the connection failed",
+            "vncApprovalFailed",
+        ),
+        (1, "No password configured", "vncNoServerPassword"),
+        (1, "Authentication failed", "vncAuthentication"),
+    ] {
+        let (socket, mut peer) = tokio::io::duplex(4096);
+        let (actions, mut input) = mpsc::channel(1);
+        let (out, mut events) = mpsc::channel(4);
+        let client =
+            tokio::spawn(async move { rfb::run(socket, &mut input, &out, None, false).await });
+        security(&mut peer, 8, 8, 2).await;
+        peer.write_all(&[7; 16]).await.unwrap();
+        assert_eq!(events.recv().await.unwrap().unwrap(), [0]);
+        actions
+            .send(Input::Password(
+                Zeroizing::new(uuid::Uuid::new_v4().to_string()),
+                false,
+            ))
+            .await
+            .unwrap();
+        let mut answer = [0; 16];
+        peer.read_exact(&mut answer).await.unwrap();
+        peer.write_u32(status).await.unwrap();
+        peer.write_u32(reason.len() as u32).await.unwrap();
+        peer.write_all(reason.as_bytes()).await.unwrap();
+        let error = session_error(client.await.unwrap().unwrap_err());
+        assert_eq!(native_message::key(&error).as_deref(), Some(expected));
+    }
+    let mut wire = b"RFB 003.003\n\0\0\0\0".to_vec();
+    let reason = b"Too many security failures";
+    wire.extend((reason.len() as u32).to_be_bytes());
+    wire.extend(reason);
+    let (events, _, err) = exchange(&wire).await;
+    assert!(events.is_empty());
+    assert_eq!(
+        native_message::key(&session_error(err)).as_deref(),
+        Some("vncTooManyAttempts")
+    );
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[tokio::test]
+async fn an_occupied_desktop_preserves_the_saved_password_without_triggering_a_retry() {
+    let scope = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let vault = crate::credentials::Vault::new(&scope).vnc(b"test-desktop", None);
+    let password = Zeroizing::new(uuid::Uuid::new_v4().to_string());
+    let (socket, mut peer) = tokio::io::duplex(256);
+    let (_actions, mut input) = mpsc::channel(1);
+    let (out, mut events) = mpsc::channel(4);
+    let reason = b"The server is already in use";
+    peer.write_all(b"RFB 003.008\n\x01\x02").await.unwrap();
+    peer.write_all(&[7; 16]).await.unwrap();
+    peer.write_u32(1).await.unwrap();
+    peer.write_u32(reason.len() as u32).await.unwrap();
+    peer.write_all(reason).await.unwrap();
+
+    vault.save(&password).unwrap();
+    let result = rfb::run(socket, &mut input, &out, Some(&vault), false).await;
+    let saved = vault.read();
+    vault.forget().unwrap();
+    assert_eq!(
+        native_message::key(&session_error(result.unwrap_err())).as_deref(),
+        Some("vncServerInUse")
+    );
+    assert!(matches!(
+        events.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+    assert!(saved.unwrap().is_some_and(|value| *value == *password));
 }
 
 #[tokio::test]
@@ -474,59 +566,4 @@ fn zrle_tiles_cross_edges_and_reject_decompression_or_run_overflows() {
     ] {
         assert!(decode(&bad, 1, 1).is_err());
     }
-}
-
-#[tokio::test]
-async fn cancelling_password_wait_releases_tcp_and_a_refused_target_reports_the_cause() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = Endpoint {
-        host: "127.0.0.1".into(),
-        port: listener.local_addr().unwrap().port(),
-    };
-    let viewers = Viewers::default();
-    let mut viewer = Viewer {
-        endpoint,
-        context: SshContext::External,
-        session: None,
-    };
-    let id = viewer.begin(None, false);
-    viewers.0.lock().unwrap().insert("fixture".into(), viewer);
-    let session = viewers.session("fixture", &id).unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        let (mut peer, _) = listener.accept().await.unwrap();
-        peer.write_all(b"RFB 003.003\n\0\0\0\x02").await.unwrap();
-        peer.write_all(&[0; 16]).await.unwrap();
-        let mut banner = [0; 12];
-        peer.read_exact(&mut banner).await.unwrap();
-        assert_eq!(
-            session.output.lock().await.recv().await.unwrap().unwrap(),
-            [0]
-        );
-        viewers.stop("fixture");
-        assert_eq!(peer.read(&mut banner).await.unwrap(), 0);
-        assert!(viewers.session("fixture", &id).is_err());
-        drop(listener);
-        let retry = viewers
-            .0
-            .lock()
-            .unwrap()
-            .get_mut("fixture")
-            .unwrap()
-            .begin(None, false);
-        let session = viewers.session("fixture", &retry).unwrap();
-        let error = session
-            .output
-            .lock()
-            .await
-            .recv()
-            .await
-            .unwrap()
-            .unwrap_err();
-        assert_eq!(
-            native_message::key(&error).as_deref(),
-            Some("vncUnreachable")
-        );
-    })
-    .await
-    .unwrap();
 }

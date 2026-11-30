@@ -1,4 +1,7 @@
 {
+  "agentRequestsInput": "{{name}} is waiting for your input",
+  "agentDraft": "Agent draft",
+  "takeOverAgent": "Stop {{name}} access",
   "detachPane": "Drag pane, or click to move it to the tab bar",
   "savedCommands": "Saved commands",
   "saveCommand": "Save command",
@@ -52,11 +55,10 @@
   "reconnect": "Reconnect",
   "loading": "Loading terminal…",
   "empty": "Open a terminal from an SSH host, or view command output here.",
-  "connectHint": "Connect only when requested. Each terminal uses an independent SSH connection.",
-  "closeHint": "Disconnect this interactive session? Remote processes may continue running. This does not stop the remote service.",
   "trust": "Trust host",
   "trustHint": "Verify the fingerprint with the server administrator.",
   "tools": "Terminal tools",
+  "sudoPasswordHint": "Enter password",
   "input": "Terminal input",
   "copy": "Copy",
   "paste": "Paste",
@@ -120,7 +122,10 @@
     "terminalRequired": "Choose the matching execution mode.",
     "stillRunning": "Wait for the session to disconnect.",
     "hostUsedByTerminal": "This host is used by an active terminal.",
-    "cleanup": "Session cleanup failed."
+    "cleanup": "Session cleanup failed.",
+    "invalid_panes": "The terminal layout is invalid. Close a terminal and try again.",
+    "session_unavailable": "Session changed; open a new session.",
+    "unknown_session": "Session no longer exists."
   },
   "phase": {
     "connecting": "Connecting",
@@ -146,5 +151,8 @@
   "resizeWidth": "Resize panel width (Left/Right arrow keys)",
   "closeSearch": "Close search",
   "remoteUnknownShort": "Remote state unknown",
-  "screenReaderOutputLimit": "Too much terminal output to announce. Navigate to the output to continue reading."
+  "screenReaderOutputLimit": "Too much terminal output to announce. Navigate to the output to continue reading.",
+  "delegateTerminal": "Hand over to {{name}}",
+  "shareHistory": "Share command history with {{name}}",
+  "stopSharingHistory": "Stop sharing history with {{name}}"
 }

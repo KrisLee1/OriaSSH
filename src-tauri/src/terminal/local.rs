@@ -247,18 +247,34 @@ pub async fn execute(
             }
         }
     });
+    let input_manager = manager.clone();
+    let input_id = id.clone();
     let send = async move {
         while let Some(event) = input.recv().await {
-            if let Input::Data(bytes) = event {
-                writer = tokio::task::spawn_blocking(move || {
-                    writer.write_all(&bytes).ok()?;
-                    writer.flush().ok()?;
-                    Some(writer)
-                })
-                .await
-                .ok()
-                .flatten()?;
-            }
+            let (bytes, authority, ack) = match event {
+                Input::Data(bytes) => (bytes, None, None),
+                Input::Reviewed(item) => {
+                    let authority = item.gate.clone().lock_owned().await;
+                    if !input_manager.reviewed_writer(&input_id, &item) || !(item.valid)() {
+                        let _ = item.ack.send(None);
+                        continue;
+                    }
+                    (item.bytes, Some(authority), Some(item.ack))
+                }
+                Input::Resize(..) => continue,
+            };
+            writer = tokio::task::spawn_blocking(move || {
+                // A desktop takeover waits until these already-authorized bytes are written.
+                let _authority = authority;
+                let result = writer.write_all(&bytes).and_then(|_| writer.flush());
+                if let Some(ack) = ack {
+                    let _ = ack.send(Some(result.is_ok()));
+                }
+                result.ok().map(|_| writer)
+            })
+            .await
+            .ok()
+            .flatten()?;
         }
         None::<()>
     };

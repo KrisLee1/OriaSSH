@@ -29,7 +29,9 @@ export function validateAssets(directory, { version, commit, verifier, verify = 
     if (receipt.licenseSha256 !== sha256(path.join(root, 'LICENSE'))) throw new Error(`Mismatched packaged license: ${platform}.`);
     const updaterName = spec.os === 'macos' ? `OriaSSH_${version}_${spec.arch}.app.tar.gz` : `OriaSSH_${version}_${spec.arch}-setup.exe`;
     if (receipt.updater !== updaterName) throw new Error('Invalid updater artifact name or architecture.');
-    if (!Array.isArray(receipt.assets) || receipt.assets.length !== (spec.os === 'macos' ? 4 : 2)) throw new Error('Missing platform release assets.');
+    const pkgName = `OriaSSH_${version}_${spec.arch === 'aarch64' ? 'aarch64' : 'x64'}.pkg`;
+    const expectedCount = spec.os === 'macos' ? (receipt.assets?.some(asset => asset.name === pkgName) ? 5 : 4) : 2;
+    if (!Array.isArray(receipt.assets) || receipt.assets.length !== expectedCount) throw new Error('Missing platform release assets.');
     for (const asset of receipt.assets) {
       if (!safeName(asset.name) || names.has(asset.name)) throw new Error('Unsafe or duplicate release asset.');
       const file = path.join(directory, asset.name);
@@ -107,7 +109,7 @@ export async function createDraft({ github, context, core }) {
   await assertDraftSource(github, release, commit, process.env.REPLACE_DRAFT_COMMIT);
   const notes = readReleaseNotes(version) ?? (await github.rest.repos.generateReleaseNotes({ owner, repo, tag_name: `v${version}`, target_commitish: commit })).data.body;
   manifest.notes = notes;
-  const body = `${notes}\n\n<!-- oria-release-commit:${commit} -->\n\nWindows: download the matching NSIS installer. macOS: download the matching DMG or DMG ZIP.\nThe app downloads its architecture-specific signed updater automatically.\n`;
+  const body = `${notes}\n\n<!-- oria-release-commit:${commit} -->\n\nWindows: download the matching NSIS installer. macOS: the PKG installs the desktop app and CLI together when available. The DMG and DMG ZIP support drag-and-drop installation.\nThe app downloads its architecture-specific signed updater automatically.\n`;
   if (!release) release = (await github.rest.repos.createRelease({ owner, repo, tag_name: `v${version}`, target_commitish: commit, name: `OriaSSH ${version}`, body, draft: true, prerelease: false, make_latest: 'false' })).data;
   else release = (await github.rest.repos.updateRelease({ owner, repo, release_id: release.id, body, target_commitish: commit })).data;
   const oldAssets = await github.paginate(github.rest.repos.listReleaseAssets, { owner, repo, release_id: release.id, per_page: 100 });
