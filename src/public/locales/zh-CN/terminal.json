@@ -69,6 +69,7 @@
   "clipboardFallback": "请在终端中使用系统复制/粘贴快捷键。",
   "pasteTitle": "核对粘贴内容",
   "pasteHint": "这些内容可能执行多条命令，请核对后再发送。",
+  "pasteManualHint": "在输入框中按 {{shortcut}} 粘贴文本。",
   "sendPaste": "发送到终端",
   "mode": "执行方式",
   "modeCommand": "可视化界面",

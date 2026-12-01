@@ -782,6 +782,11 @@ async function run() {
         }, stage);
       }
       await report("roundtrip");
+      const protectedDownload = await report("protectedDownload");
+      await toastAction("本次允许");
+      await report("protectedDownloadResult");
+      if ((await ipc("file_snapshot")).tasks.some(t => t.id === protectedDownload.id))
+        throw Error("protected download entered the transfer queue");
       await settings();
       await clickText("[data-agent-id] button", "operator");
       const directorySettings = await panel();
@@ -1342,73 +1347,77 @@ async function remoteRun(hostId) {
     );
     await report("serviceDone");
     const { readRoot } = await report("root");
-    for (const cap of ["fileread", "filewrite"]) {
-      await edit({ op: "permission", host: hostId, cap, mode: "allow" });
-    }
-    await report("approveFileDirectory");
-    await toastAction("始终允许");
-    await report("fileDirectoryReady");
-    await settings();
-    const access = await panel(true);
-    await clickText("button[aria-expanded]", "开发与文件", access);
-    await until(
-      () => access.querySelector('[role="combobox"][aria-label="读取远程文件"]')?.textContent.includes("允许"),
-      "directory read enabled",
-    );
-    await closeModal();
-    await report("phase3Files");
-    await edit({op:"permission",host:hostId,cap:"filewrite",mode:"deny"});
-    await report("readOnly");
-    await settings();
-    const writePanel = await panel(true);
-    await clickText("button[aria-expanded]", "开发与文件", writePanel);
-    await mode(writePanel, "写入远程文件", "allow");
-    await until(
-      async () => (await snap()).agents[0].hosts[hostId].filewrite === "allow",
-      "write enabled",
-    );
-    await closeModal();
-    await report("writeNew");
-    await report("agentFileMkdir");
-    await edit({ op: "permission", host: hostId, cap: "filewrite", mode: "ask" });
-    await report("agentFileRename");
-    const renameNotice = await until(() => Array.from(document.querySelectorAll('[data-slot="toast"]'))
-      .find(toast => toast.textContent.includes("before.txt") &&
-        toast.textContent.includes("after.txt") && text("button", "本次允许", toast)), "review the exact rename");
-    await clickText("button", "本次允许", renameNotice);
-    await report("agentFileRenamed");
-    for (const outcome of [
-      "deniedOverwrite",
-      "staleOverwrite",
-      "overwritten",
-    ]) {
-      const afterConflict = outcome === "overwritten";
-      if (afterConflict) {
-        await edit({ op: "permission", host: hostId, cap: "filewrite", mode: "allow" });
-        await report("refreshOverwriteVersion");
+    // The Windows fixture exercises POSIX service commands through Git sh.
+    // The scoped file and project worker scenarios require a real Unix remote.
+    if (posixRemoteQA) {
+      for (const cap of ["fileread", "filewrite"]) {
+        await edit({ op: "permission", host: hostId, cap, mode: "allow" });
       }
-      await report("askOverwrite");
-      const heading = afterConflict ? "版本冲突后覆盖文件" : "覆盖已有文件";
+      await report("approveFileDirectory");
+      await toastAction("始终允许");
+      await report("fileDirectoryReady");
+      await settings();
+      const access = await panel(true);
+      await clickText("button[aria-expanded]", "开发与文件", access);
       await until(
-        () =>
-          Array.from(document.querySelectorAll('[data-slot="toast"]')).some(
-            (node) =>
-              node.textContent.includes(heading) &&
-              node.textContent.includes("written.bin"),
-          ),
-        "overwrite details",
+        () => access.querySelector('[role="combobox"][aria-label="读取远程文件"]')?.textContent.includes("允许"),
+        "directory read enabled",
       );
-      if (afterConflict && text('[data-slot="toast"] button', "始终允许"))
-        throw Error("Version conflict review must be one-time");
-      if (outcome === "staleOverwrite") await report("changeVersion");
-      await toastAction(outcome === "deniedOverwrite" ? "拒绝" : "本次允许");
-      await report(outcome);
-      if (outcome === "deniedOverwrite") {
-        const policy=(await snap()).agents[0];
-        if ("blocked" in policy) throw Error("Refusal created a persistent exception");
+      await closeModal();
+      await report("phase3Files");
+      await edit({op:"permission",host:hostId,cap:"filewrite",mode:"deny"});
+      await report("readOnly");
+      await settings();
+      const writePanel = await panel(true);
+      await clickText("button[aria-expanded]", "开发与文件", writePanel);
+      await mode(writePanel, "写入远程文件", "allow");
+      await until(
+        async () => (await snap()).agents[0].hosts[hostId].filewrite === "allow",
+        "write enabled",
+      );
+      await closeModal();
+      await report("writeNew");
+      await report("agentFileMkdir");
+      await edit({ op: "permission", host: hostId, cap: "filewrite", mode: "ask" });
+      await report("agentFileRename");
+      const renameNotice = await until(() => Array.from(document.querySelectorAll('[data-slot="toast"]'))
+        .find(toast => toast.textContent.includes("before.txt") &&
+          toast.textContent.includes("after.txt") && text("button", "本次允许", toast)), "review the exact rename");
+      await clickText("button", "本次允许", renameNotice);
+      await report("agentFileRenamed");
+      for (const outcome of [
+        "deniedOverwrite",
+        "staleOverwrite",
+        "overwritten",
+      ]) {
+        const afterConflict = outcome === "overwritten";
+        if (afterConflict) {
+          await edit({ op: "permission", host: hostId, cap: "filewrite", mode: "allow" });
+          await report("refreshOverwriteVersion");
+        }
+        await report("askOverwrite");
+        const heading = afterConflict ? "版本冲突后覆盖文件" : "覆盖已有文件";
+        await until(
+          () =>
+            Array.from(document.querySelectorAll('[data-slot="toast"]')).some(
+              (node) =>
+                node.textContent.includes(heading) &&
+                node.textContent.includes("written.bin"),
+            ),
+          "overwrite details",
+        );
+        if (afterConflict && text('[data-slot="toast"] button', "始终允许"))
+          throw Error("Version conflict review must be one-time");
+        if (outcome === "staleOverwrite") await report("changeVersion");
+        await toastAction(outcome === "deniedOverwrite" ? "拒绝" : "本次允许");
+        await report(outcome);
+        if (outcome === "deniedOverwrite") {
+          const policy=(await snap()).agents[0];
+          if ("blocked" in policy) throw Error("Refusal created a persistent exception");
+        }
       }
+      await report("routineOverwrite");
     }
-    await report("routineOverwrite");
     await setPreset("alpha", "prompt");
     await edit({op:"hostVisibility",ids:[hostId],mode:"allow"});
     await edit({ op: "permission", host: hostId, cap: "execrisk", mode: "ask" });
@@ -1441,15 +1450,17 @@ async function remoteRun(hostId) {
     const liveButton = await until(() => document.querySelector('header button[aria-label="Agent 活动，1 个 Agent，1 项待处理"]'), "pending command in toolbar");
     if (liveButton.getAttribute("aria-expanded") !== "true") liveButton.click();
     const commandRow = await until(() => document.querySelector(".agent-activity .agent-request-card"), "one pending command row");
+    const agentRows = () => Array.from(document.querySelectorAll(".agent-activity [data-agent-row]"))
+      .filter(row => row.dataset.agentRow === commandRow.dataset.agentRow);
     await holdForViewer();
     await clickText("button", "本次允许", commandRow);
     await until(() => commandRow.classList.contains("agent-activity-card") && commandRow.textContent.includes("fixture-activity") &&
       commandRow.textContent.includes("运行中"), "approval becomes running command in place");
-    if (document.querySelectorAll(".agent-activity > ul > li").length !== 1) throw Error("duplicate command activity");
+    if (agentRows().length !== 1) throw Error("duplicate command activity");
     await holdForViewer(6500);
     await report("activityOther");
     await until(() => commandRow.classList.contains("agent-request-card") && commandRow.textContent.includes("fixture-other"), "same agent shows next approval in place");
-    if (document.querySelectorAll(".agent-activity > ul > li").length !== 1) throw Error("duplicate agent row");
+    if (agentRows().length !== 1) throw Error("duplicate agent row");
     await holdForViewer();
     await clickText("button", "拒绝", commandRow);
     await until(() => commandRow.classList.contains("agent-activity-card") && commandRow.textContent.includes("fixture-activity"), "remaining live command restored");
@@ -1478,33 +1489,35 @@ async function remoteRun(hostId) {
       "authentication cancelled",
     );
     await report("authCancelled");
-    await edit({op:"permission",host:hostId,cap:"filewrite",mode:"allow"});
-    await report("writeAuth");
-    const writeOpener = await until(() => {
-      const notification = Array.from(
-        document.querySelectorAll('[data-slot="toast"]'),
-      ).find((node) => node.textContent.includes("authenticated.bin"));
-      return notification && text("button", "去认证", notification);
-    }, "write auth toast");
-    if (hasModal())
-      throw Error("write authentication dialog opened automatically");
-    writeOpener.click();
-    const writePassword = await until(
-      () => hasModal()?.querySelector('input[type="password"]'),
-      "write auth field",
-    );
     const fixtureValue = await report("fixtureInput");
-    Object.getOwnPropertyDescriptor(
-      HTMLInputElement.prototype,
-      "value",
-    ).set.call(writePassword, fixtureValue.value);
-    writePassword.dispatchEvent(new Event("input", { bubbles: true }));
-    await clickText("button", "连接", hasModal());
-    await until(
-      async () => !(await snap()).pending.some((r) => r.prompt),
-      "write credentials accepted",
-    );
-    await report("writeAuthenticated");
+    if (posixRemoteQA) {
+      await edit({op:"permission",host:hostId,cap:"filewrite",mode:"allow"});
+      await report("writeAuth");
+      const writeOpener = await until(() => {
+        const notification = Array.from(
+          document.querySelectorAll('[data-slot="toast"]'),
+        ).find((node) => node.textContent.includes("authenticated.bin"));
+        return notification && text("button", "去认证", notification);
+      }, "write auth toast");
+      if (hasModal())
+        throw Error("write authentication dialog opened automatically");
+      writeOpener.click();
+      const writePassword = await until(
+        () => hasModal()?.querySelector('input[type="password"]'),
+        "write auth field",
+      );
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      ).set.call(writePassword, fixtureValue.value);
+      writePassword.dispatchEvent(new Event("input", { bubbles: true }));
+      await clickText("button", "连接", hasModal());
+      await until(
+        async () => !(await snap()).pending.some((r) => r.prompt),
+        "write credentials accepted",
+      );
+      await report("writeAuthenticated");
+    }
     await edit({op:"permission",host:hostId,cap:"terminalopen",mode:"deny"});
     await edit({op:"permission",host:hostId,cap:"terminalsend",mode:"deny"});
     await edit({op:"permission",host:hostId,cap:"terminalexecute",mode:"deny"});
@@ -1587,229 +1600,231 @@ async function remoteRun(hostId) {
     });
     await report("desktopTyped");
     await ipc("close_terminal", { id: pty.id, clientId: adopted.clientId });
-    await edit({ op: "permission", host: hostId, cap: "develop", mode: "allow" });
-    await edit({ op: "permission", host: hostId, cap: "filedelete", mode: "ask" });
-    await edit({ op: "workspaceDirectoryAs", host: hostId, login: "primary:" + hostId, path: readRoot });
-    const task = await report("taskOpen");
-    await toastAction("始终允许");
-    await toastAction("去认证");
-    const taskPassword = await until(
-      () => hasModal()?.querySelector('input[type="password"]'),
-      "task credentials",
-    );
-    Object.getOwnPropertyDescriptor(
-      HTMLInputElement.prototype,
-      "value",
-    ).set.call(taskPassword, fixtureValue.value);
-    taskPassword.dispatchEvent(new Event("input", { bubbles: true }));
-    (
-      await until(
-        () => hasModal()?.querySelector('input[type="checkbox"]'),
-        "task remember credential",
-      )
-    ).click();
-    await clickText("button", "连接", hasModal());
-    const activity = (n) =>
-      document.querySelector(
-        'header button[aria-label="Agent 活动，1 个 Agent，' +
-          n +
-          ' 项待处理"]',
+    if (posixRemoteQA) {
+      await edit({ op: "permission", host: hostId, cap: "develop", mode: "allow" });
+      await edit({ op: "permission", host: hostId, cap: "filedelete", mode: "ask" });
+      await edit({ op: "workspaceDirectoryAs", host: hostId, login: "primary:" + hostId, path: readRoot });
+      const task = await report("taskOpen");
+      await toastAction("始终允许");
+      await toastAction("去认证");
+      const taskPassword = await until(
+        () => hasModal()?.querySelector('input[type="password"]'),
+        "task credentials",
       );
-    await until(() => document.querySelector('header button[aria-label="Agent 活动"]'), "idle directory does not count as work");
-    await report("taskEdits");
-    if (activityDemo) {
-      const button = await until(() => document.querySelector('header button[aria-label="Agent 活动"]'), "idle before build demo");
-      if (button.getAttribute("aria-expanded") !== "true") button.click();
-      for (const stage of ["demoBuild", "demoTest"]) {
-        await report(stage);
-        await until(() => document.querySelector(".agent-activity-card")?.textContent.includes(stage === "demoBuild" ? "构建" : "测试"), stage);
-        await report("demoTaskDone");
-        await until(() => !document.querySelector(".agent-activity-card"), "directory command cleared");
-        await holdForViewer(2200);
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      ).set.call(taskPassword, fixtureValue.value);
+      taskPassword.dispatchEvent(new Event("input", { bubbles: true }));
+      (
+        await until(
+          () => hasModal()?.querySelector('input[type="checkbox"]'),
+          "task remember credential",
+        )
+      ).click();
+      await clickText("button", "连接", hasModal());
+      const activity = (n) =>
+        document.querySelector(
+          'header button[aria-label="Agent 活动，1 个 Agent，' +
+            n +
+            ' 项待处理"]',
+        );
+      await until(() => document.querySelector('header button[aria-label="Agent 活动"]'), "idle directory does not count as work");
+      await report("taskEdits");
+      if (activityDemo) {
+        const button = await until(() => document.querySelector('header button[aria-label="Agent 活动"]'), "idle before build demo");
+        if (button.getAttribute("aria-expanded") !== "true") button.click();
+        for (const stage of ["demoBuild", "demoTest"]) {
+          await report(stage);
+          await until(() => document.querySelector(".agent-activity-card")?.textContent.includes(stage === "demoBuild" ? "构建" : "测试"), stage);
+          await report("demoTaskDone");
+          await until(() => !document.querySelector(".agent-activity-card"), "directory command cleared");
+          await holdForViewer(2200);
+        }
+        if (button.getAttribute("aria-expanded") === "true") button.click();
       }
-      if (button.getAttribute("aria-expanded") === "true") button.click();
+      if ((await snap()).pending.length)
+        throw Error("routine project work requested approval");
+      const conflict = await report("taskRetryConflict");
+      const overwrite = (await snap()).pending.find((request) => request.overwrite?.path === conflict.file);
+      if (!overwrite || overwrite.overwrite.version !== conflict.version || overwrite.overwrite.bytes !== conflict.bytes) {
+        throw Error("missing versioned overwrite approval");
+      }
+      await toastAction("覆盖已有文件");
+      await report("taskRetryApproved");
+      await report("taskDelete");
+      await until(() => activity(1), "task + pending badge");
+      const dangerToast = await until(
+        () =>
+          text('[data-slot="toast"] button', "查看删除清单")?.closest(
+            '[data-slot="toast"]',
+          ),
+        "danger notification",
+      );
+      dangerToast.querySelector('[data-slot="toast-close"]').click();
+      await until(() => !dangerToast.isConnected, "dismiss danger");
+      activity(1).click();
+      await clickText('[data-slot="popover-content"] button', "查看删除清单");
+      await until(
+        () => hasModal()?.textContent.includes("obsolete/old.txt"),
+        "batch manifest",
+      );
+      await until(
+        () => document.activeElement?.textContent === "拒绝",
+        "safe focus",
+      );
+      await report("taskChange");
+      await clickText("button", "删除这 3 项", hasModal());
+      await until(
+        async () => (await snap()).pending.some((r) => r.changed?.length),
+        "refreshed manifest",
+      );
+      await toastAction("查看删除清单");
+      await clickText("button", "删除这 3 项", hasModal());
+      await until(() => !hasModal(), "deletion resolved");
+      await report("taskDeleted");
+      await report("taskExtend");
+      await toastAction("允许扩展范围");
+      await until(
+        async () =>
+          (await snap()).tasks.find((t) => t.id === task.id)?.spec.minutes === 70,
+        "incremental extension",
+      );
+      await report("taskExtended");
+      const linked = await report("linkedPty");
+      await toastAction("本次允许");
+      await until(
+        async () =>
+          (await ipc("terminal_sessions")).some(
+            (s) => s.id === linked.id && s.phase === "running",
+          ),
+        "task PTY ready",
+      );
+      await until(() => activeAgentPane()?.dataset.terminalPane === linked.id, "new project terminal selected automatically");
+      await report("linkedInput");
+      await until(() => activity(1), "pending terminal input");
+      await report("taskLongTest");
+      await until(
+        async () =>
+          (await snap()).tasks
+            .find((t) => t.id === task.id)
+            ?.log.includes("project-takeover"),
+        "live build output",
+      );
+      const activityTrigger = activity(1);
+      if (activityTrigger.getAttribute("aria-expanded") !== "true") activityTrigger.click();
+      const taskRow = await until(() => Array.from(document.querySelectorAll(".agent-activity li")).find(
+        (li) => li.textContent.includes("reports") && text("button", "接管任务", li)
+      ), "task controls in activity");
+      await clickText("button", "接管任务", taskRow);
+      if (hasModal()) throw Error("takeover opened a task dialog");
+      await until(
+        async () =>
+          (await snap()).tasks.find((t) => t.id === task.id)?.control ===
+          "taken_over",
+        "task transferred",
+      );
+      const linkedSession = await until(
+        async () =>
+          (await ipc("terminal_sessions")).find(
+            (s) => s.id === linked.id && !s.agentName && s.phase === "running",
+          ),
+        "original task PTY handed over",
+      );
+      await report("taskTaken");
+      if ((await snap()).pending.length)
+        throw Error("stale input review after transfer");
+      await ipc("close_terminal", {
+        id: linked.id,
+        clientId: linkedSession.clientId,
+      });
+      await settings();
+      const directoryEditor = await panel();
+      await clickText('[role="tab"]', "项目授权目录", directoryEditor);
+      const localGroup = await until(() =>
+        text(".agent-host-identity strong", "此电脑", directoryEditor)?.closest('[data-slot="item-group"]'), "unified local directories");
+      const localPickers = [...localGroup.querySelectorAll("button")].filter(button =>
+        button.textContent.trim() === "添加目录");
+      if (localPickers.length !== 1) throw Error("expected one local directory picker");
+      const localIcon = localGroup.querySelector(".agent-host-icon:has(svg.lucide-monitor)");
+      const hostIcon = localGroup.nextElementSibling?.querySelector(".agent-host-icon");
+      if (!localIcon || !hostIcon) throw Error("missing directory device icon");
+      const localBox = localIcon.getBoundingClientRect(), hostBox = hostIcon.getBoundingClientRect();
+      if (!localBox.width || ["x", "width", "height"].some(key => Math.abs(localBox[key] - hostBox[key]) > 1))
+        throw Error("unaligned directory icons: " + JSON.stringify([localBox, hostBox]));
+      await edit({op:"localDirectories", paths:[readRoot], add:true});
+      const localRemove = await until(() => Array.from(localGroup.querySelectorAll("button"))
+        .find(b => b.getAttribute("aria-label") === "撤销授权 · " + readRoot), "local directory added once");
+      localRemove.click();
+      await until(async () => !(await snap()).agents.find(a => a.id === agent).localDirectories.length, "local directory revoked");
+      const record = await until(() => Array.from(directoryEditor.querySelectorAll('details > summary')).find(
+        (el) => el.textContent.includes("reports") && el.textContent.includes("已接管")
+      ), "task history in authorized directories");
+      record.click();
+      const row = record.parentElement;
+      await until(() => row.querySelector("pre[tabindex]")?.textContent.includes("done"), "continued test output");
+      if (!row.textContent.includes("文件版本冲突") || !row.textContent.includes("Makefile")) throw Error("missing conflict record");
+      const disclosure = Array.from(row.querySelectorAll("summary")).find((el) => el.textContent.includes("文件改动"));
+      disclosure.click();
+      if (row.scrollWidth > row.clientWidth + 1) throw Error("task history overflows its directory panel");
+      await closeModal();
+      const roots = (await snap()).agents.find((a) => a.id === agent).directories[hostId];
+      if (roots?.length !== 1) throw Error("saved directory missing");
+      const stopped = await report("taskReopen");
+      if ((await snap()).pending.length)
+        throw Error("duplicate directory approval");
+      await report("revocableTest");
+      const stopTrigger = await until(() => activity(0), "running project in activity");
+      if (stopTrigger.getAttribute("aria-expanded") !== "true") stopTrigger.click();
+      await clickText(".agent-activity button", "停止任务");
+      await until(
+        async () => (await snap()).tasks.find((t) => t.id === stopped.id)?.control === "revoked",
+        "task stopped from activity",
+      );
+      if (hasModal()) throw Error("stopping a task opened a dialog");
+      const retained = (await snap()).agents.find((a) => a.id === agent).directories[hostId];
+      if (!retained?.includes(roots[0])) throw Error("stopping the task revoked the directory");
+      const next = await report("taskReopen");
+      const running = await report("revocableTest");
+      await until(
+        async () =>
+          (await snap()).tasks
+            .find((t) => t.id === next.id)
+            ?.log.includes("project-takeover"),
+        "revocable test started",
+      );
+      await settings();
+      const dirPanel = await panel();
+      await clickText('[role="tab"]', "项目授权目录", dirPanel);
+      await clickText("button", "清除已结束记录", dirPanel);
+      await until(async () => !(await snap()).tasks.some(t => t.id === stopped.id), "ended records cleared");
+      if (!(await snap()).tasks.some(t => t.id === next.id) || !(await snap()).agents.find(a => a.id === agent).directories[hostId].includes(roots[0]))
+        throw Error("history clearing changed the live task or directory grant");
+      const remove = await until(
+        () =>
+          [...dirPanel.querySelectorAll("button")].find(
+            (b) =>
+              b.getAttribute("aria-label") ===
+              "撤销授权 · " + roots[0],
+          ),
+        "remove active project directory",
+      );
+      remove.click();
+      await closeModal();
+      await until(
+        async () =>
+          (await snap()).tasks.find((t) => t.id === next.id)?.control ===
+          "revoked",
+        "desktop revocation",
+      );
+      await until(
+        async () =>
+          (await snap()).tasks
+            .find((t) => t.id === next.id)
+            ?.recent.some((r) => r.id === running.id && r.status === "cancelled"),
+        "supervised process stopped",
+      );
     }
-    if ((await snap()).pending.length)
-      throw Error("routine project work requested approval");
-    const conflict = await report("taskRetryConflict");
-    const overwrite = (await snap()).pending.find((request) => request.overwrite?.path === conflict.file);
-    if (!overwrite || overwrite.overwrite.version !== conflict.version || overwrite.overwrite.bytes !== conflict.bytes) {
-      throw Error("missing versioned overwrite approval");
-    }
-    await toastAction("覆盖已有文件");
-    await report("taskRetryApproved");
-    await report("taskDelete");
-    await until(() => activity(1), "task + pending badge");
-    const dangerToast = await until(
-      () =>
-        text('[data-slot="toast"] button', "查看删除清单")?.closest(
-          '[data-slot="toast"]',
-        ),
-      "danger notification",
-    );
-    dangerToast.querySelector('[data-slot="toast-close"]').click();
-    await until(() => !dangerToast.isConnected, "dismiss danger");
-    activity(1).click();
-    await clickText('[data-slot="popover-content"] button', "查看删除清单");
-    await until(
-      () => hasModal()?.textContent.includes("obsolete/old.txt"),
-      "batch manifest",
-    );
-    await until(
-      () => document.activeElement?.textContent === "拒绝",
-      "safe focus",
-    );
-    await report("taskChange");
-    await clickText("button", "删除这 3 项", hasModal());
-    await until(
-      async () => (await snap()).pending.some((r) => r.changed?.length),
-      "refreshed manifest",
-    );
-    await toastAction("查看删除清单");
-    await clickText("button", "删除这 3 项", hasModal());
-    await until(() => !hasModal(), "deletion resolved");
-    await report("taskDeleted");
-    await report("taskExtend");
-    await toastAction("允许扩展范围");
-    await until(
-      async () =>
-        (await snap()).tasks.find((t) => t.id === task.id)?.spec.minutes === 70,
-      "incremental extension",
-    );
-    await report("taskExtended");
-    const linked = await report("linkedPty");
-    await toastAction("本次允许");
-    await until(
-      async () =>
-        (await ipc("terminal_sessions")).some(
-          (s) => s.id === linked.id && s.phase === "running",
-        ),
-      "task PTY ready",
-    );
-    await until(() => activeAgentPane()?.dataset.terminalPane === linked.id, "new project terminal selected automatically");
-    await report("linkedInput");
-    await until(() => activity(1), "pending terminal input");
-    await report("taskLongTest");
-    await until(
-      async () =>
-        (await snap()).tasks
-          .find((t) => t.id === task.id)
-          ?.log.includes("project-takeover"),
-      "live build output",
-    );
-    const activityTrigger = activity(1);
-    if (activityTrigger.getAttribute("aria-expanded") !== "true") activityTrigger.click();
-    const taskRow = await until(() => Array.from(document.querySelectorAll(".agent-activity li")).find(
-      (li) => li.textContent.includes("reports") && text("button", "接管任务", li)
-    ), "task controls in activity");
-    await clickText("button", "接管任务", taskRow);
-    if (hasModal()) throw Error("takeover opened a task dialog");
-    await until(
-      async () =>
-        (await snap()).tasks.find((t) => t.id === task.id)?.control ===
-        "taken_over",
-      "task transferred",
-    );
-    const linkedSession = await until(
-      async () =>
-        (await ipc("terminal_sessions")).find(
-          (s) => s.id === linked.id && !s.agentName && s.phase === "running",
-        ),
-      "original task PTY handed over",
-    );
-    await report("taskTaken");
-    if ((await snap()).pending.length)
-      throw Error("stale input review after transfer");
-    await ipc("close_terminal", {
-      id: linked.id,
-      clientId: linkedSession.clientId,
-    });
-    await settings();
-    const directoryEditor = await panel();
-    await clickText('[role="tab"]', "项目授权目录", directoryEditor);
-    const localGroup = await until(() =>
-      text(".agent-host-identity strong", "此电脑", directoryEditor)?.closest('[data-slot="item-group"]'), "unified local directories");
-    const localPickers = [...localGroup.querySelectorAll("button")].filter(button =>
-      button.textContent.trim() === "添加目录");
-    if (localPickers.length !== 1) throw Error("expected one local directory picker");
-    const localIcon = localGroup.querySelector(".agent-host-icon:has(svg.lucide-monitor)");
-    const hostIcon = localGroup.nextElementSibling?.querySelector(".agent-host-icon");
-    if (!localIcon || !hostIcon) throw Error("missing directory device icon");
-    const localBox = localIcon.getBoundingClientRect(), hostBox = hostIcon.getBoundingClientRect();
-    if (!localBox.width || ["x", "width", "height"].some(key => Math.abs(localBox[key] - hostBox[key]) > 1))
-      throw Error("unaligned directory icons: " + JSON.stringify([localBox, hostBox]));
-    await edit({op:"localDirectories", paths:[readRoot], add:true});
-    const localRemove = await until(() => Array.from(localGroup.querySelectorAll("button"))
-      .find(b => b.getAttribute("aria-label") === "撤销授权 · " + readRoot), "local directory added once");
-    localRemove.click();
-    await until(async () => !(await snap()).agents.find(a => a.id === agent).localDirectories.length, "local directory revoked");
-    const record = await until(() => Array.from(directoryEditor.querySelectorAll('details > summary')).find(
-      (el) => el.textContent.includes("reports") && el.textContent.includes("已接管")
-    ), "task history in authorized directories");
-    record.click();
-    const row = record.parentElement;
-    await until(() => row.querySelector("pre[tabindex]")?.textContent.includes("done"), "continued test output");
-    if (!row.textContent.includes("文件版本冲突") || !row.textContent.includes("Makefile")) throw Error("missing conflict record");
-    const disclosure = Array.from(row.querySelectorAll("summary")).find((el) => el.textContent.includes("文件改动"));
-    disclosure.click();
-    if (row.scrollWidth > row.clientWidth + 1) throw Error("task history overflows its directory panel");
-    await closeModal();
-    const roots = (await snap()).agents.find((a) => a.id === agent).directories[hostId];
-    if (roots?.length !== 1) throw Error("saved directory missing");
-    const stopped = await report("taskReopen");
-    if ((await snap()).pending.length)
-      throw Error("duplicate directory approval");
-    await report("revocableTest");
-    const stopTrigger = await until(() => activity(0), "running project in activity");
-    if (stopTrigger.getAttribute("aria-expanded") !== "true") stopTrigger.click();
-    await clickText(".agent-activity button", "停止任务");
-    await until(
-      async () => (await snap()).tasks.find((t) => t.id === stopped.id)?.control === "revoked",
-      "task stopped from activity",
-    );
-    if (hasModal()) throw Error("stopping a task opened a dialog");
-    const retained = (await snap()).agents.find((a) => a.id === agent).directories[hostId];
-    if (!retained?.includes(roots[0])) throw Error("stopping the task revoked the directory");
-    const next = await report("taskReopen");
-    const running = await report("revocableTest");
-    await until(
-      async () =>
-        (await snap()).tasks
-          .find((t) => t.id === next.id)
-          ?.log.includes("project-takeover"),
-      "revocable test started",
-    );
-    await settings();
-    const dirPanel = await panel();
-    await clickText('[role="tab"]', "项目授权目录", dirPanel);
-    await clickText("button", "清除已结束记录", dirPanel);
-    await until(async () => !(await snap()).tasks.some(t => t.id === stopped.id), "ended records cleared");
-    if (!(await snap()).tasks.some(t => t.id === next.id) || !(await snap()).agents.find(a => a.id === agent).directories[hostId].includes(roots[0]))
-      throw Error("history clearing changed the live task or directory grant");
-    const remove = await until(
-      () =>
-        [...dirPanel.querySelectorAll("button")].find(
-          (b) =>
-            b.getAttribute("aria-label") ===
-            "撤销授权 · " + roots[0],
-        ),
-      "remove active project directory",
-    );
-    remove.click();
-    await closeModal();
-    await until(
-      async () =>
-        (await snap()).tasks.find((t) => t.id === next.id)?.control ===
-        "revoked",
-      "desktop revocation",
-    );
-    await until(
-      async () =>
-        (await snap()).tasks
-          .find((t) => t.id === next.id)
-          ?.recent.some((r) => r.id === running.id && r.status === "cancelled"),
-      "supervised process stopped",
-    );
     const rule = data.rules[0];
     const credentials = await report("fixtureInput");
     await ipc("start_rule", {id: rule.id, secret: credentials.value});

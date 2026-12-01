@@ -577,15 +577,31 @@ impl Requests {
             .retain(|_, e| !matches!(e.work, Work::Done(_)) || e.when.elapsed() < TTL);
     }
     fn insert(&mut self, owner: &str, work: Work, waiting: bool) -> Result<String, String> {
-        if self.entries.len() >= 256
-            || self
-                .entries
-                .values()
-                .filter(|e| e.owner == owner && !matches!(e.work, Work::Done(_)))
-                .count()
-                >= 16
-        {
+        const ACTIVE_LIMIT: usize = 256;
+        const RECEIPT_LIMIT: usize = 256;
+        let active = self
+            .entries
+            .values()
+            .filter(|e| !matches!(e.work, Work::Done(_)));
+        let active_count = active.clone().count();
+        if active_count >= ACTIVE_LIMIT || active.filter(|e| e.owner == owner).count() >= 16 {
             return Err("request_limit".into());
+        }
+        // Completed results have their own bounded cache. Evict only the
+        // oldest results under pressure, preserving every live operation.
+        let completed = self.entries.len() - active_count;
+        if completed > RECEIPT_LIMIT {
+            let mut receipts: Vec<_> = self
+                .entries
+                .iter()
+                .filter(|(_, e)| matches!(e.work, Work::Done(_)))
+                .map(|(id, e)| (e.when, id))
+                .collect();
+            let (oldest, _, _) = receipts.select_nth_unstable(completed - RECEIPT_LIMIT);
+            let expired: Vec<_> = oldest.iter().map(|(_, id)| (*id).clone()).collect();
+            for id in expired {
+                self.entries.remove(&id);
+            }
         }
         let id = new_id();
         self.entries.insert(
@@ -2752,7 +2768,7 @@ fn edit_policy(state: &AppState, revision: u64, edit: Edit) -> Result<(), String
                 check_preview(&preview)?;
                 if !argv
                     .first()
-                    .is_some_and(|program| std::path::Path::new(program).is_absolute())
+                    .is_some_and(|program| local::executable_path(std::path::Path::new(program)))
                 {
                     return Err("invalid_command".into());
                 }
@@ -2773,11 +2789,9 @@ fn edit_policy(state: &AppState, revision: u64, edit: Edit) -> Result<(), String
             let agent = p.agents.get_mut(&agent).ok_or("unknown_agent")?;
             for path in paths {
                 if add {
-                    if !path.is_absolute() || !path.is_dir() {
-                        return Err("invalid_directory".into());
-                    }
-                    let root = path.canonicalize().map_err(|_| "invalid_directory")?;
-                    agent.local_directories.insert(root);
+                    agent
+                        .local_directories
+                        .insert(local::directory_root(&path)?);
                 } else {
                     agent.local_directories.remove(&path);
                 }

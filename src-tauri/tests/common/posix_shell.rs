@@ -21,7 +21,9 @@ pub fn command() -> tokio::process::Command {
                         let core = std::path::PathBuf::from(
                             String::from_utf8(result.stdout).unwrap().trim(),
                         );
-                        let path = core.join("../../../bin/sh.exe");
+                        // Start the actual MSYS process. The launcher in bin/
+                        // leaves a child holding the SSH pipes after cancellation.
+                        let path = core.join("../../../usr/bin/sh.exe");
                         assert!(
                             path.is_file(),
                             "Set ORIASSH_TEST_SH to Git for Windows sh.exe"

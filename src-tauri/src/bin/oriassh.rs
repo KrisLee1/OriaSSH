@@ -1,10 +1,14 @@
 #[path = "oriassh/theme.rs"]
 mod theme;
+#[cfg(windows)]
+#[path = "oriassh/windows_launcher.rs"]
+mod windows_launcher;
 use serde_json::{json, Value};
+use std::{io::Read, process::ExitCode};
+#[cfg(not(windows))]
 use std::{
-    io::Read,
     path::Path,
-    process::{Command, ExitCode, Stdio},
+    process::{Child, Command, Stdio},
 };
 
 use oria_ssh_lib::agent_cli_commands::{command_prefix, TOPICS};
@@ -16,7 +20,25 @@ const DELETE_GUIDE: &str = r#"To delete a workspace definition, choose exactly o
 {"hostId":"HOST","delete":{"kind":"host","id":"HOST"}}
 Use oriassh config preview --file draft.json (or --file - for stdin), review the affected resources, then oriassh config apply --plan PLAN_ID. Deleting configuration follows the effective deletion and resource permissions. Allowing high-risk deletion requires confirmation in desktop settings. Deleting a service also stops and deletes its associated local (L) forwards. The preview lists deleted forwards and other services losing links. Unrelated rules and R/D forwards remain. Deleting a forward stops its listener, including one left by a previously deleted service. An active service action or terminal can return resource_in_use. Remote service processes keep running. For remote project files, see oriassh help task delete."#;
 
-const TEMPLATE_GUIDE: &str = "List and inspect built-in desktop recipes offline. Example: oriassh service template show dsh. To create a service, run oriassh service template draft dsh --host HOST_ID --port 13081 > draft.json, then oriassh config preview --file draft.json and oriassh config apply --plan PLAN_ID. To import into an existing service, add --service SERVICE_ID instead of --port. Preview the previous and replacement actions and checks, then apply the plan. The existing port, forward links and execution permission are preserved. Draft emits the input JSON directly. Managed templates accept --resource UNIT. For a structured launcher outside the remote SSH PATH, pass --executable /absolute/path/to/program. Native foreground starts stream output in command mode with timeout 0. Review and enable the new service on its desktop card. To track a long-running start, use --no-wait service run SERVICE_ID --host HOST_ID --action start and operation status OPERATION_ID.";
+const TEMPLATE_GUIDE: &str = "List and inspect built-in desktop recipes offline. Example: oriassh service template show dsh. To create a service, run oriassh service template draft dsh --host HOST_ID --port 13081 > draft.json, then oriassh config preview --file draft.json and oriassh config apply --plan PLAN_ID. This redirection also works in Windows PowerShell 5.1. To import into an existing service, add --service SERVICE_ID instead of --port. Preview the previous and replacement actions and checks, then apply the plan. The existing port, forward links and execution permission are preserved. Draft emits the input JSON directly. Managed templates accept --resource UNIT. For a structured launcher outside the remote SSH PATH, pass --executable /absolute/path/to/program. Native foreground starts stream output in command mode with timeout 0. Review and enable the new service on its desktop card. To track a long-running start, use --no-wait service run SERVICE_ID --host HOST_ID --action start and operation status OPERATION_ID.";
+
+// PowerShell 5.1 decodes native stdout using the console code page before
+// redirecting to UTF-16. JSON escapes survive every intermediate code page.
+#[cfg(windows)]
+fn template_json(value: &Value) -> String {
+    use std::fmt::Write;
+    let mut output = String::new();
+    for ch in value.to_string().chars() {
+        if ch.is_ascii() {
+            output.push(ch);
+        } else {
+            for unit in ch.encode_utf16(&mut [0; 2]) {
+                write!(output, "\\u{unit:04x}").expect("write to String");
+            }
+        }
+    }
+    output
+}
 
 fn template_command(args: &[String]) -> Result<Value, String> {
     use oria_ssh_lib::service_templates::catalog;
@@ -272,13 +294,41 @@ fn input(path: &str, limit: usize) -> Result<Vec<u8>, String> {
     }
     Ok(bytes)
 }
-fn task(args: &[&str]) -> Result<Value, String> {
-    fn spec_file(path: &str) -> Result<Value, String> {
-        serde_json::from_slice(&input(path, 65536)?).map_err(|_| "invalid_json".into())
+
+fn text_input(path: &str, limit: usize, invalid: &str) -> Result<String, String> {
+    // Windows PowerShell 5.1 redirects native stdout as UTF-16LE. Allow its
+    // encoded size, then enforce the existing limit on the decoded UTF-8 text.
+    let bytes = input(path, limit * 2 + 3)?;
+    let text = if let Some(utf16) = bytes.strip_prefix(&[0xff, 0xfe]) {
+        let (units, remainder) = utf16.as_chunks::<2>();
+        if !remainder.is_empty() {
+            return Err(invalid.into());
+        }
+        char::decode_utf16(units.iter().copied().map(u16::from_le_bytes))
+            .collect::<Result<String, _>>()
+            .map_err(|_| invalid)?
+    } else {
+        let utf8 = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
+        if utf8.len() > limit {
+            return Err("input_too_large".into());
+        }
+        std::str::from_utf8(utf8).map_err(|_| invalid)?.to_owned()
+    };
+    if text.len() > limit {
+        return Err("input_too_large".into());
     }
+    Ok(text)
+}
+
+fn json_input(path: &str) -> Result<Value, String> {
+    let source = text_input(path, 65536, "invalid_json")?;
+    serde_json::from_str(&source).map_err(|_| "invalid_json".into())
+}
+
+fn task(args: &[&str]) -> Result<Value, String> {
     let (id, request) = match args {
         ["open", host, "--file", path] => {
-            return Ok(json!({"op":"taskopen","host":host,"spec":spec_file(path)?}))
+            return Ok(json!({"op":"taskopen","host":host,"spec":json_input(path)?}))
         }
         ["open", host, root] => {
             return Ok(json!({"op":"taskopendirectory","host":host,"root":root}))
@@ -314,7 +364,9 @@ fn task(args: &[&str]) -> Result<Value, String> {
         ["status", id] => (*id, json!({"action":"status"})),
         ["status" | "wait", id, op] => (*id, json!({"action":"status","op":op})),
         [action @ ("end" | "terminal"), id] => (*id, json!({"action":action})),
-        ["extend", id, "--file", path] => (*id, json!({"action":"extend","spec":spec_file(path)?})),
+        ["extend", id, "--file", path] => {
+            (*id, json!({"action":"extend","spec":json_input(path)?}))
+        }
         [action @ ("read" | "files"), id, path, rest @ ..] => {
             let offset = match rest {
                 [] => 0,
@@ -411,8 +463,7 @@ fn valid_login(login: &str) -> bool {
 fn command_body(args: &[&str]) -> Result<Value, String> {
     Ok(match args {
         ["icon", "set", "--file", path] => {
-            let svg =
-                String::from_utf8(input(path, 32 * 1024)?).map_err(|_| "invalid_agent_icon")?;
+            let svg = text_input(path, 32 * 1024, "invalid_agent_icon")?;
             json!({"op":"icon","svg":svg})
         }
         ["transfer", "between", source_host, source, target_host, destination, options @ ..] => {
@@ -460,8 +511,7 @@ fn command_body(args: &[&str]) -> Result<Value, String> {
             json!({"op":"theme","request":{"action":action,"id":id}})
         }
         ["theme", "create", "--name", name, "--file", path] => {
-            let source =
-                String::from_utf8(input(path, 128 * 1024)?).map_err(|_| "invalid_theme")?;
+            let source = text_input(path, 128 * 1024, "invalid_theme")?;
             json!({"op":"theme","request":{"action":"create","name":name,"source":source}})
         }
         ["theme", "edit", id, "--file", path, rest @ ..] => {
@@ -470,8 +520,7 @@ fn command_body(args: &[&str]) -> Result<Value, String> {
                 ["--name", name] => Some(*name),
                 _ => return Err("invalid_arguments".into()),
             };
-            let source =
-                String::from_utf8(input(path, 128 * 1024)?).map_err(|_| "invalid_theme")?;
+            let source = text_input(path, 128 * 1024, "invalid_theme")?;
             let mut request = json!({"action":"edit","id":id,"source":source});
             if let Some(name) = name {
                 request["name"] = json!(name);
@@ -526,11 +575,7 @@ fn command_body(args: &[&str]) -> Result<Value, String> {
         }
         [kind @ ("host" | "service" | "forward"), "list"] => json!({"op":"list","kind":kind}),
         ["config", "list"] => json!({"op":"configlist"}),
-        ["config", "preview", "--file", path] => {
-            let bytes = input(path, 65536)?;
-            let draft: Value = serde_json::from_slice(&bytes).map_err(|_| "invalid_json")?;
-            json!({"op":"preview","draft":draft})
-        }
+        ["config", "preview", "--file", path] => json!({"op":"preview","draft":json_input(path)?}),
         ["file", "write", host, path, "--file", local, rest @ ..] => {
             let expected = match rest {
                 [] => None,
@@ -605,7 +650,7 @@ fn command_body(args: &[&str]) -> Result<Value, String> {
         }
         ["terminal", "send", session, "--stdin"]
         | ["terminal", "send", session, "--execute", "--stdin"] => {
-            let mut line = String::from_utf8(input("-", 4096)?).map_err(|_| "invalid_input")?;
+            let mut line = text_input("-", 4096, "invalid_input")?;
             if line.ends_with('\n') {
                 line.pop();
                 if line.ends_with('\r') {
@@ -710,13 +755,9 @@ fn desktop_launcher(cli: &Path) -> Option<Command> {
     Some(command)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn desktop_launcher(cli: &Path) -> Option<Command> {
-    let sibling = cli.with_file_name(if cfg!(windows) {
-        "oria-ssh.exe"
-    } else {
-        "oria-ssh"
-    });
+    let sibling = cli.with_file_name("oria-ssh");
     if !sibling.is_file() {
         return None;
     }
@@ -725,6 +766,22 @@ fn desktop_launcher(cli: &Path) -> Option<Command> {
     Some(command)
 }
 
+#[cfg(not(windows))]
+fn start_desktop(cli: &Path) -> std::io::Result<Option<Child>> {
+    desktop_launcher(cli)
+        .map(|mut launcher| {
+            launcher
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+        })
+        .transpose()
+}
+
+#[cfg(windows)]
+use windows_launcher::start_desktop;
+
 async fn call_desktop(profile: &str, body: &Value) -> std::io::Result<Value> {
     use oria_ssh_lib::agent_transport::client;
     let first_error = match client(profile, body.clone()).await {
@@ -732,14 +789,9 @@ async fn call_desktop(profile: &str, body: &Value) -> std::io::Result<Value> {
         other => return other,
     };
     let cli = std::env::current_exe()?.canonicalize()?;
-    let Some(mut launcher) = desktop_launcher(&cli) else {
+    let Some(mut child) = start_desktop(&cli)? else {
         return Err(first_error);
     };
-    let mut child = launcher
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
     for _ in 0..40 {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         match client(profile, body.clone()).await {
@@ -782,6 +834,7 @@ async fn poll_result(
     report: bool,
 ) -> std::io::Result<()> {
     let mut previous = Value::Null;
+    let mut delay_ms = 0;
     while pending(last) {
         if report && last["status"] != previous {
             let mut progress = json!({"status":last["status"]});
@@ -807,8 +860,19 @@ async fn poll_result(
             eprintln!("{progress}");
             previous = last["status"].clone();
         }
-        tokio::time::sleep(std::time::Duration::from_millis(350)).await;
-        *last = oria_ssh_lib::agent_transport::client(profile, query.clone()).await?;
+        if delay_ms != 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+        }
+        delay_ms = if delay_ms == 0 {
+            15
+        } else {
+            (delay_ms * 2).min(350)
+        };
+        match oria_ssh_lib::agent_transport::client(profile, query.clone()).await {
+            Ok(receipt) => *last = receipt,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+            Err(e) => return Err(e),
+        }
     }
     Ok(())
 }
@@ -970,7 +1034,11 @@ async fn wait_for_result(profile: &str, body: &Value, seconds: u32) -> std::io::
         json!({"status":"waiting","operationId":body["id"]})
     };
     let poll = async {
-        last = call_desktop(profile, body).await?;
+        match call_desktop(profile, body).await {
+            Ok(receipt) => last = receipt,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(e) => return Err(e),
+        }
         poll_result(profile, body, &mut last, false).await
     };
     match timeout_at(deadline, poll).await {
@@ -1120,6 +1188,17 @@ async fn main() -> ExitCode {
         if args.starts_with(&["service".into(), "template".into()]) && tail.is_empty() {
             return match template_command(&args[2..]) {
                 Ok(value) => {
+                    #[cfg(windows)]
+                    let value = {
+                        use std::io::IsTerminal;
+                        if args.get(2).is_some_and(|action| action == "draft")
+                            && !std::io::stdout().is_terminal()
+                        {
+                            template_json(&value)
+                        } else {
+                            value.to_string()
+                        }
+                    };
                     println!("{value}");
                     ExitCode::SUCCESS
                 }
@@ -1461,6 +1540,60 @@ mod tests {
             parse(&["theme", "delete", "custom"]).unwrap(),
             json!({"op":"theme","request":{"action":"delete","id":"custom"}})
         );
+    }
+
+    #[test]
+    fn textual_file_inputs_accept_powershell_and_utf8_boms() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("service draft.json");
+        let path = file.to_str().unwrap();
+        let source = r#"{"name":"项目 🚀"}"#;
+        let draft: Value = serde_json::from_str(source).unwrap();
+        let utf16: Vec<_> = [0xff, 0xfe]
+            .into_iter()
+            .chain(source.encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        let utf8 = [&[0xef, 0xbb, 0xbf], source.as_bytes()].concat();
+        for bytes in [&utf16[..], &utf8[..], source.as_bytes()] {
+            std::fs::write(&file, bytes).unwrap();
+            assert_eq!(
+                parse(&["config", "preview", "--file", path]).unwrap()["draft"],
+                draft
+            );
+            assert_eq!(
+                parse(&["task", "open", "fixture", "--file", path]).unwrap()["spec"],
+                draft
+            );
+            assert_eq!(
+                parse(&["theme", "create", "--name", "Fixture", "--file", path]).unwrap()
+                    ["request"]["source"],
+                source
+            );
+            assert_eq!(
+                parse(&["file", "write", "fixture", "/report", "--file", path]).unwrap()["data"],
+                data_encoding::BASE64.encode(bytes)
+            );
+        }
+    }
+
+    #[test]
+    fn text_input_checks_decoded_size_and_rejects_malformed_utf16() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("input");
+        let path = file.to_str().unwrap();
+        std::fs::write(&file, [0xff, 0xfe, b'x', 0, b'y', 0]).unwrap();
+        assert_eq!(text_input(path, 2, "invalid_input").unwrap(), "xy");
+        assert_eq!(
+            text_input(path, 1, "invalid_input").unwrap_err(),
+            "input_too_large"
+        );
+        for bytes in [&[0xff, 0xfe, b'x'][..], &[0xff, 0xfe, 0x00, 0xd8]] {
+            std::fs::write(&file, bytes).unwrap();
+            assert_eq!(
+                text_input(path, 4, "invalid_input").unwrap_err(),
+                "invalid_input"
+            );
+        }
     }
 
     #[test]

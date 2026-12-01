@@ -69,6 +69,7 @@
   "clipboardFallback": "Utilisez les raccourcis système de copie et de collage dans le terminal.",
   "pasteTitle": "Vérifier le collage",
   "pasteHint": "Ce texte peut exécuter plusieurs commandes. Vérifiez-le avant l’envoi.",
+  "pasteManualHint": "Appuyez sur {{shortcut}} pour coller le texte dans le champ.",
   "sendPaste": "Envoyer au terminal",
   "mode": "Mode d’exécution",
   "modeCommand": "Interface visuelle",

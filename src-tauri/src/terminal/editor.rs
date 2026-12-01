@@ -146,6 +146,7 @@ fn windows_startup(shell: WindowsShell, id: &str, desktop_editor: bool) -> Optio
     })
 }
 
+#[cfg(unix)]
 pub(super) fn shell_startup(shell: &str, id: &str) -> Option<String> {
     posix_startup(shell, id, true)
 }

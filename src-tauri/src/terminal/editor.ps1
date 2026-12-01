@@ -26,18 +26,20 @@ function global:Write-OriaNativePrompt {
         Write-OriaReply nativePowerShell 0 @($PWD.Path, $HOME, $eligible, $env:VIRTUAL_ENV, $env:CONDA_DEFAULT_ENV, $env:PYENV_VERSION)
         return ([string][char]27 + '[3J' + [char]27 + '[2J' + [char]27 + '[H> ')
 }
-if (Get-Variable -Name __oriaAgentReader -Scope Global -ValueOnly -ErrorAction SilentlyContinue) {
-    function global:prompt { Write-OriaNativePrompt }
-    return
-}
 try {
-    $null = Get-PSReadLineOption -ErrorAction Stop
     $testDataDir = $env:ORIASSH_TEST_DATA_DIR
     if (!$testDataDir) { $testDataDir = $env:ORIATUNNEL_TEST_DATA_DIR }
     if ($testDataDir) {
         $testHistory = Join-Path $testDataDir 'ConsoleHost_history.txt'
         Set-PSReadLineOption -HistorySavePath $testHistory -ErrorAction Stop
     }
+} catch {}
+if (Get-Variable -Name __oriaAgentReader -Scope Global -ValueOnly -ErrorAction SilentlyContinue) {
+    function global:prompt { Write-OriaNativePrompt }
+    return
+}
+try {
+    $null = Get-PSReadLineOption -ErrorAction Stop
     # PSReadLine loads its history on the first native read. Finish an empty
     # line before publishing the editor so both readers never compete for keys.
     $enter = Get-PSReadLineKeyHandler -Bound -ErrorAction Stop | Where-Object Key -eq 'Enter'

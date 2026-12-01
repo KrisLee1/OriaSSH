@@ -1,7 +1,7 @@
 import { useTerminalAgents } from "@/features/agent/access";
 import { invoke } from "@tauri-apps/api/core";
 import { CommandHistory } from "./archived-command";
-import { visiblePromptLine } from "./visible-prompt-line";
+import { isPowerShellRepaintRow, visiblePromptLine } from "./visible-prompt-line";
 import { CommandHeader, CommandEditor } from "./command-editor";
 import { PaneIdentity } from "./pane-identity";
 import {
@@ -41,6 +41,7 @@ import "@xterm/xterm/css/xterm.css";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Modal, ModalActions } from "@/components/tunnel-form";
 import {
   ContextMenu,
@@ -322,7 +323,15 @@ export default function TerminalView({
       if (el) selectOutputMatch(el, match.offset, match.offset + query.length);
     });
   };
-  const [paste, setPaste] = useState<string | null>(null);
+  const pasteTarget = canEdit && visible && session.phase === "running"
+    ? turn ?? agentDraft?.id ?? session.id
+    : null;
+  const currentPasteTarget = useRef(pasteTarget);
+  currentPasteTarget.current = pasteTarget;
+  const [paste, setPaste] = useState<{ kind: "manual" } | { kind: "review"; text: string } | null>(null);
+  const manualPasteInput = useRef<HTMLTextAreaElement>(null);
+  const pendingPasteAfterClose = useRef<{ text: string; target: string } | null>(null);
+  useEffect(() => setPaste(null), [pasteTarget]);
   const [showSearch, setShowSearch] = useState(false);
   const [fullScreen, setFullScreen] = useState(false);
   const latestCommand = useMemo(() => {
@@ -605,6 +614,7 @@ export default function TerminalView({
   const mac =
     typeof navigator !== "undefined" &&
     /Mac|iPhone|iPad/.test(navigator.platform);
+  const windows = typeof navigator !== "undefined" && navigator.platform.startsWith("Win");
   const openSearch = () => {
     setShowSearch(true);
     requestAnimationFrame(() => searchInput.current?.focus());
@@ -644,21 +654,28 @@ export default function TerminalView({
       }
     }
   };
-  const reviewPaste = (text: string) => {
-    if (!canEdit) return;
+  const pasteAfterDialog = (text: string) => {
+    if (!pasteTarget) return;
+    pendingPasteAfterClose.current = { text, target: pasteTarget };
+    setPaste(null);
+  };
+  const reviewPaste = (text: string, fromDialog = false) => {
+    if (!pasteTarget || !text) return;
     if (new TextEncoder().encode(text).length > 256 * 1024) {
       onError("error.inputLimit");
       return;
     }
-    if (needsPasteReview(text)) setPaste(text);
+    if (needsPasteReview(text)) setPaste({ kind: "review", text });
+    else if (fromDialog) pasteAfterDialog(text);
     else pasteText(text);
   };
   const pasteClipboard = async () => {
-    if (!canEdit) return;
+    if (!pasteTarget) return;
     try {
-      reviewPaste(await navigator.clipboard.readText());
+      const text = await navigator.clipboard.readText();
+      if (currentPasteTarget.current === pasteTarget) reviewPaste(text);
     } catch {
-      onError("clipboardFallback");
+      if (currentPasteTarget.current === pasteTarget) setPaste({ kind: "manual" });
     }
   };
   const copyBlock = useCallback(
@@ -804,15 +821,31 @@ export default function TerminalView({
         send(new TextEncoder().encode(`#oria ack ${revision} \n`));
       };
       let nativeSymbol: string | undefined;
+      let paintingPowerShellPrompt = false;
+      let nativePowerShellPrompt: { data: string; clearScrollback: boolean } | undefined;
       let nativeDraftSent = false;
+      const startNativePrompt = (powershell: boolean) => {
+        paintingPowerShellPrompt = powershell;
+        nativeSymbol = promptSymbol(powershell);
+        nativeDraftSent = false;
+        clearObservedCommand(session.id);
+      };
       const releaseObservedLine = () => {
         nativeSymbol = undefined;
+        paintingPowerShellPrompt = false;
         setEchoedLine(null);
       };
       const clearObserved = () => clearObservedCommand(session.id);
       const nativeFeed = term.onLineFeed(() => {
         if (nativeSymbol) {
           const command = submittedPromptLine(term, nativeSymbol);
+          // ConPTY repaints the cleared screen using line feeds after the OSC
+          // prompt marker. Wait for the input row to appear before yielding it.
+          const buffer = term.buffer.active;
+          if (nativeSymbol === ">" && !command && (
+            paintingPowerShellPrompt ||
+            isPowerShellRepaintRow(buffer.getLine(buffer.baseY + buffer.cursorY - 1))
+          )) return;
           shellRef.current.nativeCommand.current = command;
           const currentSession = current.current.session;
           if (command && currentSession.agentName && !currentSession.desktopInputTurn) showObservedCommand({ session: session.id, host: session.hostId, name: currentSession.agentName, command });
@@ -820,7 +853,9 @@ export default function TerminalView({
         releaseObservedLine();
       });
       const nativeDisplay = term.onWriteParsed(() => {
-        setEchoedLine(nativeSymbol && !nativeDraftSent ? visiblePromptLine(term, nativeSymbol) : null);
+        const line = nativeSymbol && !nativeDraftSent ? visiblePromptLine(term, nativeSymbol) : null;
+        if (line !== null) paintingPowerShellPrompt = false;
+        setEchoedLine(line);
       });
       nativeInput.current = (line, action) => {
         if (!nativeSymbol || visiblePromptLine(term, nativeSymbol) !== "" ||
@@ -840,13 +875,35 @@ export default function TerminalView({
         }
         term.focus();
       };
-      const shellMessages = term.parser.registerOscHandler(6973, (data) => {
-        if (data.startsWith(session.id + ";nativePrompt;") || data.startsWith(session.id + ";nativePowerShell;")) {
-          nativeSymbol = promptSymbol(data.startsWith(session.id + ";nativePowerShell;"));
-          nativeDraftSent = false;
-          clearObserved();
+      const receiveShellMessage = (data: string) => {
+        const editor = shellRef.current;
+        const handled = editor.receive(data, term);
+        if (editor.atPrompt()) rawCommand.current.running = false;
+        return handled;
+      };
+      const powerShellErase = term.parser.registerCsiHandler({ final: "J" }, ([mode]) => {
+        if (!nativePowerShellPrompt) return false;
+        // ConPTY can forward the OSC and the scrollback clear before its final
+        // output cells. Archive immediately before the viewport is erased.
+        if (mode === 3) {
+          nativePowerShellPrompt.clearScrollback = true;
+          return true;
         }
+        if (mode !== 2) return false;
+        const { data, clearScrollback } = nativePowerShellPrompt;
+        nativePowerShellPrompt = undefined;
+        receiveShellMessage(data);
+        if (clearScrollback) term.clear();
+        startNativePrompt(true);
+        return false;
+      });
+      const shellMessages = term.parser.registerOscHandler(6973, (data) => {
+        if (data.startsWith(session.id + ";nativePrompt;")) startNativePrompt(false);
         if (current.current.session.serviceId) return false;
+        if (data.startsWith(session.id + ";nativePowerShell;")) {
+          nativePowerShellPrompt = { data, clearScrollback: false };
+          return true;
+        }
         if (
           powerShellEditor && windowsStartup &&
           data === session.id + ";initPowerShell;0;"
@@ -867,10 +924,7 @@ export default function TerminalView({
           }
           return true;
         }
-        const editor = shellRef.current;
-        const handled = editor.receive(data, term);
-        if (editor.atPrompt()) rawCommand.current.running = false;
-        return handled;
+        return receiveShellMessage(data);
       });
       const markCommand = (payload: string) => {
         const marker = payload.split(";", 1)[0];
@@ -924,6 +978,9 @@ export default function TerminalView({
       );
       term.attachCustomKeyEventHandler((event) => {
         if (event.isComposing || event.type !== "keydown") return true;
+        // Let WebView2 deliver the native paste event instead of sending ^V to the PTY.
+        if (windows && event.ctrlKey && !event.altKey && !event.metaKey &&
+            !event.shiftKey && event.key.toLowerCase() === "v") return false;
         const action = terminalShortcutAction(event);
         if (!action) return true;
         event.preventDefault();
@@ -1129,6 +1186,7 @@ export default function TerminalView({
         nativeInput.current = null;
         nativeFeed.dispose();
         nativeDisplay.dispose();
+        powerShellErase.dispose();
         shellMessages.dispose();
         commandMarkers.dispose();
         vscodeMarkers.dispose();
@@ -1711,7 +1769,7 @@ export default function TerminalView({
               <ClipboardPasteIcon aria-hidden="true" />
               {t("paste")}
               <ContextMenuShortcut>
-                {mac ? "⌘V" : "Ctrl+Shift+V"}
+                {mac ? "⌘V" : windows ? "Ctrl+V" : "Ctrl+Shift+V"}
               </ContextMenuShortcut>
             </ContextMenuItem>
             {!session.agentName && agents?.map(agent => {
@@ -1757,43 +1815,50 @@ export default function TerminalView({
           </ContextMenuContent>
         </ContextMenu>
       </div>
-      <AnimatePresence onExitComplete={focusInput}>
+      <AnimatePresence onExitComplete={() => {
+        const pending = pendingPasteAfterClose.current;
+        pendingPasteAfterClose.current = null;
+        if (pending?.target === currentPasteTarget.current) pasteText(pending.text);
+        focusInput();
+      }}>
         {paste !== null && (
           <Modal
             key="paste"
-            title={t("pasteTitle")}
-            description={t("pasteHint")}
-            close={() => {
-              setPaste(null);
-              focusInput();
-            }}
+            title={t(paste.kind === "manual" ? "paste" : "pasteTitle")}
+            description={paste.kind === "manual"
+              ? t("pasteManualHint", { shortcut: mac ? "⌘V" : "Ctrl+V" })
+              : t("pasteHint")}
+            initialFocus={paste.kind === "manual" ? manualPasteInput : undefined}
+            close={() => setPaste(null)}
           >
-            <pre className="preset-script" data-selectable="true">
-              {displayPaste(paste)}
-            </pre>
+            {paste.kind === "manual" ? (
+              <Textarea ref={manualPasteInput} aria-label={t("paste")} onPaste={(event) => {
+                event.preventDefault();
+                reviewPaste(event.clipboardData.getData("text/plain"), true);
+              }} />
+            ) : (
+              <pre className="preset-script" data-selectable="true">
+                {displayPaste(paste.text)}
+              </pre>
+            )}
             <ModalActions>
               <Button
                 type="button"
                 variant="ghost"
-                onClick={() => {
-                  setPaste(null);
-                  focusInput();
-                }}
+                onClick={() => setPaste(null)}
               >
                 {t("cancel")}
               </Button>
-              <Button
-                type="button"
-                variant="primary-soft"
-                disabled={session.phase !== "running"}
-                onClick={() => {
-                  pasteText(paste);
-                  setPaste(null);
-                  focusInput();
-                }}
-              >
-                {t("sendPaste")}
-              </Button>
+              {paste.kind === "review" && (
+                <Button
+                  type="button"
+                  variant="primary-soft"
+                  disabled={!pasteTarget}
+                  onClick={() => pasteAfterDialog(paste.text)}
+                >
+                  {t("sendPaste")}
+                </Button>
+              )}
             </ModalActions>
           </Modal>
         )}

@@ -69,6 +69,7 @@
   "clipboardFallback": "Verwenden Sie im Terminal die Tastenkürzel zum Kopieren und Einfügen.",
   "pasteTitle": "Einfügen prüfen",
   "pasteHint": "Dieser Text kann mehrere Befehle ausführen. Prüfen Sie ihn vor dem Senden.",
+  "pasteManualHint": "Drücken Sie {{shortcut}}, um Text in das Feld einzufügen.",
   "sendPaste": "An Terminal senden",
   "mode": "Ausführungsart",
   "modeCommand": "Visuelle Ansicht",

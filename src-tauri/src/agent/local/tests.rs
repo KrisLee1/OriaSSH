@@ -40,17 +40,17 @@ impl Fixture {
     }
 
     fn data(&self, target: Target) -> Value {
-        let request = self.request(target.clone()).unwrap();
+        let request = self.request(target).unwrap();
         let id = request["operationId"].as_str().unwrap();
         if request["status"] == "waiting_for_approval" {
             super::super::decide(&self.state, id, Decision::Once).unwrap();
         }
-        let (lease, nodes) = {
+        let (lease, nodes, target) = {
             let requests = self.state.agent_requests.lock().unwrap();
             let Work::Local(job) = &requests.entries[id].work else {
                 panic!("local work expected")
             };
-            (job.lease(id, OWNER), job.nodes.clone())
+            (job.lease(id, OWNER), job.nodes.clone(), job.target.clone())
         };
         files::execute(&self.state, &lease, target, nodes)
             .unwrap()
@@ -60,6 +60,64 @@ impl Fixture {
 
 fn upload(bytes: &[u8], expected: Option<String>) -> Upload {
     Upload::from_encoded(BASE64.encode(bytes), expected).unwrap()
+}
+
+#[cfg(windows)]
+#[test]
+fn local_files_resolve_case_before_checking_the_exact_grant() {
+    let fixture = Fixture::new();
+    let alternate = fixture.path.with_file_name("WORKSPACE");
+    if std::fs::create_dir(&alternate).is_ok() {
+        // This volume supports two distinct spellings. Only one was granted.
+        assert!(fixture
+            .request(Target::File {
+                path: alternate,
+                kind: remote::FileOp::List,
+                offset: 0
+            })
+            .is_err());
+        return;
+    }
+    fixture.data(Target::Write {
+        path: alternate.join("MiXeD.txt"),
+        upload: upload(b"case", None),
+    });
+    let read = fixture.data(Target::File {
+        path: alternate.join("mixed.TXT"),
+        kind: remote::FileOp::Read,
+        offset: 0,
+    });
+    assert_eq!(read["data"], BASE64.encode(b"case"));
+    fixture.data(Target::Delete {
+        paths: vec![alternate.join("MIXED.txt")],
+    });
+    assert!(!fixture.path.join("MiXeD.txt").exists());
+}
+
+#[test]
+fn transfer_protection_includes_custom_keys_and_recursive_parents() {
+    let fixture = Fixture::new();
+    let workspace = fixture.state.path.parent().unwrap();
+    let keys = fixture.path.join("external").join("profiles");
+    let protected = protected_roots(workspace, Some(keys.clone())).unwrap();
+    #[cfg(windows)]
+    assert!(protected_path(
+        &fixture.path.join("EXTERNAL").join("PROFILES"),
+        &protected,
+        true
+    ));
+    for path in [&keys, &keys.join("identity.key"), &fixture.path, workspace] {
+        assert!(protected_path(
+            &canonical_location(path).unwrap(),
+            &protected,
+            true
+        ));
+    }
+    assert!(!protected_path(
+        &fixture.path.join("external-sibling"),
+        &protected,
+        true
+    ));
 }
 
 #[test]
@@ -294,9 +352,15 @@ async fn direct_command_argv_output_and_revocation() {
         };
         job.lease(id, OWNER)
     };
-    let (status, result) = exec(&fixture.state, &lease, &argv, Some(&fixture.path))
-        .await
-        .unwrap();
+    let (status, result) = exec(
+        &fixture.state,
+        &lease,
+        &argv,
+        Some(&fixture.path),
+        COMMAND_LIMIT,
+    )
+    .await
+    .unwrap();
     assert_eq!(status, "completed");
     assert_eq!(result["stdout"]["data"], "literal; not a shell");
     assert_eq!(result["stderr"]["data"], "");
@@ -311,9 +375,122 @@ async fn direct_command_argv_output_and_revocation() {
     }
     assert!(!lease.valid(&fixture.state));
     assert_eq!(
-        exec(&fixture.state, &lease, &argv, Some(&fixture.path))
-            .await
-            .unwrap_err(),
+        exec(
+            &fixture.state,
+            &lease,
+            &argv,
+            Some(&fixture.path),
+            COMMAND_LIMIT
+        )
+        .await
+        .unwrap_err(),
         "scope_changed"
     );
+}
+
+#[cfg(windows)]
+const FIXTURE_ARGV: &[&str] = &[
+    "--exact",
+    "app::agent::local::tests::windows_process_fixture",
+    "--ignored",
+    "--nocapture",
+];
+
+#[cfg(windows)]
+#[test]
+#[ignore = "spawned by the Windows process-tree regression"]
+fn windows_process_fixture() {
+    // The marker is set only in the isolated test's working directory.
+    if !Path::new("windows-job-fixture").is_file() {
+        return;
+    }
+    if std::env::var_os("ORIASSH_TEST_JOB_DESCENDANT").is_some() {
+        std::thread::sleep(Duration::from_secs(30));
+        return;
+    }
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(FIXTURE_ARGV)
+        .env("ORIASSH_TEST_JOB_DESCENDANT", "1")
+        .spawn()
+        .unwrap();
+    std::fs::write("descendant-pid", child.id().to_string()).unwrap();
+    let _ = child.wait().unwrap();
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_command_cancel_and_timeout_terminate_descendants() {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::WAIT_OBJECT_0,
+        System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE},
+    };
+
+    for cancel in [true, false] {
+        let fixture = Fixture::new();
+        std::fs::write(fixture.path.join("windows-job-fixture"), "").unwrap();
+        let argv: Vec<_> = std::iter::once(
+            std::env::current_exe()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned(),
+        )
+        .chain(FIXTURE_ARGV.iter().map(|arg| (*arg).to_owned()))
+        .collect();
+        let pending = fixture
+            .request(Target::Exec {
+                argv: argv.clone(),
+                cwd: Some(fixture.path.clone()),
+            })
+            .unwrap();
+        assert_eq!(pending["status"], "waiting_for_approval");
+        let id = pending["operationId"].as_str().unwrap();
+        super::super::decide(&fixture.state, id, Decision::Once).unwrap();
+        let lease = {
+            let requests = fixture.state.agent_requests.lock().unwrap();
+            let Work::Local(job) = &requests.entries[id].work else {
+                panic!("local work expected")
+            };
+            job.lease(id, OWNER)
+        };
+        let ready = async {
+            let pid = tokio::time::timeout(Duration::from_secs(4), async {
+                loop {
+                    if let Ok(text) = std::fs::read_to_string(fixture.path.join("descendant-pid")) {
+                        if let Ok(pid) = text.parse::<u32>() {
+                            break pid;
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+            assert!(!handle.is_null(), "{}", std::io::Error::last_os_error());
+            let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+            if cancel {
+                lease.cancel.cancel();
+            }
+            handle
+        };
+        let (result, descendant) = tokio::join!(
+            exec(
+                &fixture.state,
+                &lease,
+                &argv,
+                Some(&fixture.path),
+                Duration::from_secs(5)
+            ),
+            ready,
+        );
+        let (phase, result) = result.unwrap();
+        assert_eq!(phase, if cancel { "cancelled" } else { "expired" });
+        assert_eq!(result["code"], phase);
+        assert_eq!(
+            unsafe { WaitForSingleObject(descendant.as_raw_handle(), 5_000) },
+            WAIT_OBJECT_0
+        );
+    }
 }

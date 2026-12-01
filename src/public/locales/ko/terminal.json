@@ -69,6 +69,7 @@
   "clipboardFallback": "터미널에서 시스템 복사/붙여넣기 단축키를 사용하세요.",
   "pasteTitle": "붙여넣기 내용 확인",
   "pasteHint": "여러 명령이 실행될 수 있습니다. 전송하기 전에 확인하세요.",
+  "pasteManualHint": "입력란에서 {{shortcut}} 키를 눌러 텍스트를 붙여넣으세요.",
   "sendPaste": "터미널로 전송",
   "mode": "실행 방식",
   "modeCommand": "시각화 화면",

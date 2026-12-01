@@ -169,13 +169,22 @@ impl Anchor {
                 directory: directory.unwrap_or(false),
             });
         };
+        self.inspect_file(parent, &file, directory)
+    }
+
+    fn inspect_file(
+        &self,
+        parent: String,
+        file: &File,
+        directory: Option<bool>,
+    ) -> Result<Node, String> {
         let meta = file.metadata().map_err(io_error)?;
         if !(meta.is_file() || meta.is_dir())
             || directory.is_some_and(|expected| expected != meta.is_dir())
         {
             return Err("unsafe_target".into());
         }
-        let version = identity_and_version(&meta, &file)?;
+        let version = identity_and_version(&meta, file)?;
         Ok(Node {
             parent,
             version: Some(version),
@@ -311,22 +320,36 @@ pub(super) fn execute(
                 .map(|path| open_parent(path, true))
                 .collect::<Result<Vec<_>, _>>()?;
             lease.commit(state, || {
+                #[cfg(windows)]
+                let mut handles = Vec::with_capacity(paths.len());
                 for ((anchor, name), prior) in anchors.iter().zip(&nodes) {
                     anchor.check()?;
+                    #[cfg(windows)]
+                    handles.push(anchor.lock_delete(name, prior)?);
+                    #[cfg(not(windows))]
                     prior.expect(&anchor.inspect(name, None)?)?;
                     if prior.directory {
                         let path = anchor.path.join(name);
-                        if !Anchor::open(&path, true)?.names(0, 1)?.is_empty() {
+                        #[cfg(windows)]
+                        let empty = std::fs::read_dir(path).map_err(io_error)?.next().is_none();
+                        #[cfg(not(windows))]
+                        let empty = Anchor::open(&path, true)?.names(0, 1)?.is_empty();
+                        if !empty {
                             return Err("directory_not_empty".into());
                         }
                     }
                 }
                 let mut removed = Vec::new();
-                for (((anchor, name), prior), path) in anchors.iter().zip(&nodes).zip(&paths) {
-                    if let Err(code) = anchor
+                #[cfg(windows)]
+                let deletions = handles.into_iter().map(windows::delete_locked);
+                #[cfg(not(windows))]
+                let deletions = anchors.iter().zip(&nodes).map(|((anchor, name), prior)| {
+                    anchor
                         .check()
                         .and_then(|_| anchor.remove(name, prior.directory))
-                    {
+                });
+                for (path, result) in paths.iter().zip(deletions) {
+                    if let Err(code) = result {
                         return Ok(("error", json!({"code":code,"removed":removed})));
                     }
                     removed.push(path);
@@ -566,3 +589,6 @@ mod unix {
 
 #[cfg(windows)]
 mod windows;
+
+#[cfg(windows)]
+pub(super) use windows::resolve_spelling;

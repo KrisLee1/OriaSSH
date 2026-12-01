@@ -109,6 +109,18 @@ export function commandOutput(command: string, screen: string) {
   }
   return screen.slice(start);
 }
+
+export function nativePowerShellOutput(command: string, screen: string) {
+  if (!command) return screen;
+  let offset = 0;
+  for (const line of screen.split("\n")) {
+    if (line === "> " + command) return screen.slice(offset + line.length + 1);
+    const text = line.trim();
+    if (text && text !== ">") break;
+    offset += line.length + 1;
+  }
+  return screen;
+}
 // CSS applies min(18lh, 46cqh) to the preview's border box.
 export function exceedsPreviewHeight(
   height: number,

@@ -8,8 +8,16 @@ import {
   environmentNames,
   exceedsPreviewHeight,
   insertCandidate,
+  nativePowerShellOutput,
   retainBlocks,
 } from "./shell-editor";
+it("removes the native PowerShell echo after ConPTY prompt repaint rows", () => {
+  const command = 'Write-Output "ready"';
+  const echo = "> " + command;
+  expect(nativePowerShellOutput(command, " \n>\n" + echo + "\nready")).toBe("ready");
+  expect(nativePowerShellOutput(command, echo + "\n" + echo)).toBe(echo);
+  expect(nativePowerShellOutput(command, "earlier output\n" + echo)).toBe("earlier output\n" + echo);
+});
 it("copies a command block with its shell prompt and the original output spacing", () => {
   const block = { command: "echo hello", output: "\n  hello" };
   expect(commandTranscript(block, true)).toBe("> echo hello\n\n  hello");

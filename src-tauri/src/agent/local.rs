@@ -11,6 +11,8 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio_util::sync::CancellationToken;
 
 mod files;
+#[cfg(windows)]
+mod windows_process;
 
 const MAX_BODY: usize = 256 * 1024;
 const MAX_OUTPUT: usize = 24 * 1024;
@@ -97,6 +99,26 @@ fn path_ok(path: &Path) -> bool {
         })
 }
 
+pub(super) fn directory_root(path: &Path) -> Result<PathBuf, String> {
+    if !path_ok(path) {
+        return Err("invalid_directory".into());
+    }
+    let root = path.canonicalize().map_err(|_| "invalid_directory")?;
+    if !path_ok(&root) || !root.is_dir() {
+        return Err("invalid_directory".into());
+    }
+    Ok(root)
+}
+
+pub(super) fn executable_path(path: &Path) -> bool {
+    path_ok(path)
+        && (!cfg!(windows)
+            || path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")))
+}
+
 fn diagnostic(argv: &[String]) -> Option<PathBuf> {
     let (program, args) = argv.split_first()?;
     #[cfg(unix)]
@@ -162,17 +184,8 @@ impl Target {
         let mut value = match self {
             Self::Exec { argv, cwd } => {
                 let command = remote::command_line(argv)?;
-                if diagnostic(argv).is_none() && !path_ok(Path::new(&argv[0]))
+                if diagnostic(argv).is_none() && !executable_path(Path::new(&argv[0]))
                     || cwd.as_deref().is_some_and(|path| !path_ok(path))
-                {
-                    return Err("invalid_command".into());
-                }
-                #[cfg(windows)]
-                if diagnostic(argv).is_none()
-                    && !Path::new(&argv[0])
-                        .extension()
-                        .and_then(|ext| ext.to_str())
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
                 {
                     return Err("invalid_command".into());
                 }
@@ -250,16 +263,39 @@ impl Target {
     }
 }
 
-fn normalized_protected(state: &AppState) -> Vec<PathBuf> {
-    let explicit_keys = std::env::var_os("ORIASSH_AGENT_KEY_DIR").map(PathBuf::from);
-    state
-        .path
-        .parent()
-        .into_iter()
-        .map(Path::to_owned)
-        .chain(explicit_keys)
-        .map(|path| path.canonicalize().unwrap_or(path))
+fn canonical_location(path: &Path) -> std::io::Result<PathBuf> {
+    // The key directory and a download destination can be configured before
+    // they exist. Resolve the nearest existing ancestor, keeping the suffix.
+    let absolute = std::path::absolute(path)?;
+    for parent in absolute.ancestors() {
+        match parent.canonicalize() {
+            Ok(existing) => {
+                let suffix = absolute.strip_prefix(parent).expect("ancestor");
+                return Ok(if suffix.as_os_str().is_empty() {
+                    existing
+                } else {
+                    existing.join(suffix)
+                });
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::ErrorKind::NotFound.into())
+}
+
+fn protected_roots(workspace: &Path, keys: Option<PathBuf>) -> Result<Vec<PathBuf>, String> {
+    std::iter::once(workspace.to_owned())
+        .chain(keys)
+        .map(|p| canonical_location(&p).map_err(|_| "invalid_workspace".into()))
         .collect()
+}
+
+fn normalized_protected(state: &AppState) -> Result<Vec<PathBuf>, String> {
+    protected_roots(
+        state.path.parent().ok_or("invalid_workspace")?,
+        std::env::var_os("ORIASSH_AGENT_KEY_DIR").map(PathBuf::from),
+    )
 }
 
 #[cfg(windows)]
@@ -281,6 +317,28 @@ fn windows_disk_path(path: &Path) -> PathBuf {
     normalized
 }
 
+#[cfg(windows)]
+fn same_windows_spelling(left: &Path, right: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Globalization::{CompareStringOrdinal, CSTR_EQUAL};
+    let left = windows_disk_path(left);
+    let right = windows_disk_path(right);
+    if left == right {
+        return true;
+    }
+    let left: Vec<_> = left.as_os_str().encode_wide().collect();
+    let right: Vec<_> = right.as_os_str().encode_wide().collect();
+    unsafe {
+        CompareStringOrdinal(
+            left.as_ptr(),
+            left.len() as i32,
+            right.as_ptr(),
+            right.len() as i32,
+            1,
+        ) == CSTR_EQUAL
+    }
+}
+
 fn path_within(path: &Path, root: &Path) -> bool {
     #[cfg(windows)]
     return windows_disk_path(path).starts_with(windows_disk_path(root));
@@ -299,12 +357,59 @@ fn private_component(path: &Path) -> bool {
     })
 }
 
+fn protected_path(path: &Path, protected: &[PathBuf], includes_children: bool) -> bool {
+    fn within(path: &Path, root: &Path) -> bool {
+        if path_within(path, root) {
+            return true;
+        }
+        #[cfg(windows)]
+        {
+            // A configured directory or a download leaf may not exist yet.
+            // Compare its unresolved suffix conservatively, while respecting
+            // distinct existing directories on case-sensitive volumes.
+            let root = windows_disk_path(root);
+            let path = windows_disk_path(path);
+            let Some(extra) = path
+                .components()
+                .count()
+                .checked_sub(root.components().count())
+            else {
+                return false;
+            };
+            let Some(prefix) = path.ancestors().nth(extra) else {
+                return false;
+            };
+            if same_windows_spelling(prefix, &root) {
+                for (a, b) in prefix.ancestors().zip(root.ancestors()) {
+                    if a == b {
+                        return true;
+                    }
+                    if let (Ok(a), Ok(b)) = (a.canonicalize(), b.canonicalize()) {
+                        return a == b;
+                    }
+                }
+                return true;
+            }
+        }
+        false
+    }
+    protected
+        .iter()
+        .any(|deny| within(path, deny) || includes_children && within(deny, path))
+}
+
+pub(super) fn protected_transfer(state: &AppState, selected: &Path) -> Result<bool, String> {
+    // Downloads may create the final component. Resolve existing entries so
+    // both directions compare the same on-disk spelling as the protected roots.
+    let protected = normalized_protected(state)?;
+    let actual = canonical_location(selected).map_err(|_| "invalid_transfer_path")?;
+    Ok(protected_path(selected, &protected, true) || protected_path(&actual, &protected, true))
+}
+
 fn scoped_path(agent: &Agent, path: &Path, protected: &[PathBuf], mutation: bool) -> bool {
     path_ok(path)
         && !private_component(path)
-        && !protected
-            .iter()
-            .any(|deny| path_within(path, deny) || mutation && path_within(deny, path))
+        && !protected_path(path, protected, mutation)
         && agent
             .local_directories
             .iter()
@@ -503,14 +608,57 @@ pub(super) fn request(
     if mode == Mode::Deny {
         return Err("denied".into());
     }
+    #[cfg(windows)]
+    let target = {
+        let mut target = target;
+        let resolve = |path: &mut PathBuf| -> Result<(), String> {
+            // This inexpensive permission precheck only permits resolution.
+            // The receipt checks the returned physical spelling case-sensitively.
+            if !path_ok(path)
+                || private_component(path)
+                || !agent
+                    .local_directories
+                    .iter()
+                    .any(|root| path.ancestors().any(|p| same_windows_spelling(p, root)))
+            {
+                return Err("directory_required".into());
+            }
+            let resolved = files::resolve_spelling(path)?;
+            if windows_disk_path(path) != windows_disk_path(&resolved) {
+                *path = resolved;
+            }
+            Ok(())
+        };
+        match &mut target {
+            Target::File { path, .. }
+            | Target::Write { path, .. }
+            | Target::Mutation { path, .. } => resolve(path)?,
+            Target::Delete { paths } => {
+                if paths.len() > 32 {
+                    return Err("invalid_paths".into());
+                }
+                for path in paths {
+                    resolve(path)?;
+                }
+            }
+            _ => {}
+        }
+        target
+    };
     let resource = target.detail()?;
+    let paths: Vec<_> = target.paths().into_iter().map(Path::to_owned).collect();
+    let protected = if paths.is_empty() {
+        Vec::new()
+    } else {
+        normalized_protected(state)?
+    };
     let receipt = Receipt {
         cap,
         mode: cap_mode,
         related,
         owner: owner.into(),
-        paths: target.paths().into_iter().map(Path::to_owned).collect(),
-        protected: normalized_protected(state),
+        paths,
+        protected,
         mutation: target.files_change(),
         terminal_source: match &target {
             Target::Terminal(
@@ -610,7 +758,9 @@ pub(super) async fn launch(state: Arc<AppState>, app: tauri::AppHandle, id: Stri
     };
     changed(&app);
     let outcome = match &target {
-        Target::Exec { argv, cwd } => exec(&state, &lease, argv, cwd.as_deref()).await,
+        Target::Exec { argv, cwd } => {
+            exec(&state, &lease, argv, cwd.as_deref(), COMMAND_LIMIT).await
+        }
         Target::Terminal(target) => match target.validate(&state, &lease.owner) {
             Ok(()) => {
                 target
@@ -684,14 +834,13 @@ async fn exec(
     lease: &Lease,
     argv: &[String],
     cwd: Option<&Path>,
+    limit: Duration,
 ) -> Result<(&'static str, Value), String> {
     let binary = diagnostic(argv).unwrap_or_else(|| PathBuf::from(&argv[0]));
     let mut command = tokio::process::Command::new(binary);
     command
         .args(&argv[1..])
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
         .kill_on_drop(true);
     if lease.receipt.cap == Capability::Query {
         command.env_clear().env("LC_ALL", "C");
@@ -703,17 +852,32 @@ async fn exec(
     }
     #[cfg(unix)]
     command.process_group(0);
-    let mut child = lease.commit(state, || {
-        command.spawn().map_err(|_| "launch_failed".into())
-    })?;
-    let stdout = child.stdout.take().ok_or("local_operation_failed")?;
-    let stderr = child.stderr.take().ok_or("local_operation_failed")?;
+    #[cfg(windows)]
+    let (job, mut child, stdout, stderr) = {
+        let suspended = tokio::task::spawn_blocking(move || windows_process::prepare(command))
+            .await
+            .map_err(|_| "launch_failed")?
+            .map_err(|_| "launch_failed")?;
+        lease.commit(state, || {
+            suspended.resume().map_err(|_| "launch_failed".into())
+        })?
+    };
+    #[cfg(not(windows))]
+    let (mut child, stdout, stderr) = {
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = lease.commit(state, || {
+            command.spawn().map_err(|_| "launch_failed".into())
+        })?;
+        let stdout = child.stdout.take().ok_or("local_operation_failed")?;
+        let stderr = child.stderr.take().ok_or("local_operation_failed")?;
+        (child, stdout, stderr)
+    };
     #[cfg(unix)]
     let process_group = child.id();
     let done = tokio::select! {
         biased;
         _ = lease.cancel.cancelled() => Err("cancelled"),
-        outcome = tokio::time::timeout(COMMAND_LIMIT, async {
+        outcome = tokio::time::timeout(limit, async {
             tokio::try_join!(child.wait(),capture(stdout),capture(stderr))
         }) => match outcome {
             Ok(Ok(result)) => Ok(result),
@@ -723,6 +887,8 @@ async fn exec(
     };
     match done {
         Ok((status, stdout, stderr)) => {
+            #[cfg(windows)]
+            job.release().map_err(|_| "local_operation_failed")?;
             #[cfg(unix)]
             let signal = std::os::unix::process::ExitStatusExt::signal(&status);
             #[cfg(not(unix))]
@@ -737,6 +903,8 @@ async fn exec(
             ))
         }
         Err(error) => {
+            #[cfg(windows)]
+            job.terminate();
             #[cfg(unix)]
             if let Some(group) = process_group.and_then(|id| i32::try_from(id).ok()) {
                 // Child's process group is separate from the desktop.

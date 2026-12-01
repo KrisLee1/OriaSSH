@@ -6,6 +6,7 @@ import {
   editorReply,
   environmentNames,
   editorRequest,
+  nativePowerShellOutput,
   retainBlocks,
   type CommandBlock,
   type ArchivedBlock,
@@ -150,8 +151,15 @@ export function useShellEditor(
           command: native && state.current.prompt ? (nativeCommand.current ?? "") : "",
           output: "",
         };
-        const body = native && done.command && output.startsWith((powershell ? "> " : "$ ") + done.command) ? output.slice(done.command.length + 2).replace(/^\n/, "") :
-          powershell ? output : commandOutput(done.command, output);
+        let body = output;
+        if (powershell && native) {
+          body = nativePowerShellOutput(done.command, output);
+        } else if (!powershell) {
+          const echo = "$ " + done.command;
+          body = native && done.command && output.startsWith(echo)
+            ? output.slice(echo.length).replace(/^\n/, "")
+            : commandOutput(done.command, output);
+        }
         const skip = output.length - body.length;
         const block = {
           ...done,

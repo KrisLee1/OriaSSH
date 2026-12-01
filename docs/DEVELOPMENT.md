@@ -106,7 +106,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --lib -- --skip credentials::tes
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
-Agent CLI 帮助和权限模型可离线回归。macOS 桌面回归先构建前端，再逐条运行同一 QA 应用。脚本创建临时工作区、CLI 身份和独立 SSH 配置；运行和传输场景仅连接脚本启动的回环服务。
+Agent CLI 帮助和权限模型可离线回归。Windows 和 macOS 桌面回归先构建前端，再逐条运行 QA 应用。脚本创建临时工作区、CLI 身份及独立 SSH 配置。运行和传输场景只连接脚本启动的回环服务。
 
 ```sh
 cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --bin oriassh --test cli_help
@@ -117,6 +117,14 @@ node scripts/qa/agent-cli.mjs --permissions
 node scripts/qa/agent-cli.mjs --canvas
 node scripts/qa/agent-cli.mjs --runtime
 node scripts/qa/agent-cli.mjs --transfers
+```
+
+Windows 的 `--layered-permissions` 会另外检查 PowerShell 本机命令、文件与终端。Windows 回环服务夹具覆盖远端命令、转发、审批及 SFTP 传输。远端目录的 Python 处理器和隔离构建使用 macOS 或 Linux 夹具。
+
+Windows 构建 NSIS 包后，可用生成的脚本验证 CLI 安装、被动升级、PATH 注册失败及卸载。验收脚本重建临时产品安装包，使用独立的注册表键模拟用户 PATH。
+
+```powershell
+pwsh -NoProfile -File scripts/qa/cli-install.ps1 -Template src-tauri/target/release/nsis/x64/installer.nsi
 ```
 
 SSH 配置语义对照测试还需要系统 OpenSSH 客户端，使用独立配置文件执行 `ssh -G -F`，不登录真实主机。
@@ -278,7 +286,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --test service_controller
 pnpm test src/features/commands
 ```
 
-`service_controller` 使用真实回环夹具；Unix 使用 `/bin/sh`，Windows 使用 Git for Windows 的 `sh.exe`，HTTP 检查调用隔离的系统 curl，验证实际 HTTP 503→200、一次启动、多次只读检查、另一 SSH 主机上的真实字节转发、已连接复用、失败/取消保留与严格解析；不连接用户主机。`cargo run --manifest-path src-tauri/Cargo.toml --example service_fixture` 启动对应隔离手动夹具，打印随机 SSH/HTTP 端口。只执行固定 `fixture-*` 测试脚本，HOME/工作目录为临时目录，结束用 Ctrl+C；需配合独立应用标识、空 SSH 来源和测试数据目录。Windows 原生仍需设备验证。
+`service_controller` 使用真实回环夹具。Unix 使用 `/bin/sh`，Windows 使用 Git for Windows 的 `sh.exe`。HTTP 检查调用系统 curl，验证实际 HTTP 503→200、一次启动、多次只读检查、另一 SSH 主机上的字节转发、连接复用、失败或取消时保留状态，以及探针解析。`cargo run --manifest-path src-tauri/Cargo.toml --example service_fixture` 启动隔离夹具并打印随机 SSH 和 HTTP 端口。夹具在临时目录执行固定测试脚本，按 Enter 结束。配合独立应用标识、空 SSH 来源和测试数据目录使用。
 
 新服务配置缺省 `control` 为禁用探针；写入前为已有 E1/E2 配置保留 `connections.pre-service-checks.json`，不覆盖已有备份。迁移与失败路径要验证原命令保留、不自动连接、不执行探针；v1 配置包继续排除服务配置与运行观测。
 

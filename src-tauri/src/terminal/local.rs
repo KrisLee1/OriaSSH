@@ -9,6 +9,9 @@ use std::{
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+#[cfg(windows)]
+const INITIAL_CURSOR_QUERY: &[u8] = b"\x1b[6n";
+
 fn size((cols, rows): (u32, u32)) -> PtySize {
     PtySize {
         rows: rows as u16,
@@ -56,7 +59,12 @@ fn powershell(shell: &str) -> bool {
     })
 }
 
-fn spawn(shell: &str, id: &str, dimensions: (u32, u32)) -> Result<Process, String> {
+fn spawn(
+    shell: &str,
+    id: &str,
+    dimensions: (u32, u32),
+    agent_owned: bool,
+) -> Result<Process, String> {
     #[cfg(windows)]
     let mut cmd = CommandBuilder::new(shell);
     #[cfg(not(windows))]
@@ -74,7 +82,17 @@ fn spawn(shell: &str, id: &str, dimensions: (u32, u32)) -> Result<Process, Strin
     #[cfg(windows)]
     if powershell(shell) {
         cmd.env("ORIA_TERMINAL_SESSION", id);
-        cmd.args(["-NoLogo", "-NoExit", "-Command", include_str!("editor.ps1")]);
+        #[cfg(debug_assertions)]
+        if std::env::var_os("ORIASSH_TEST_DATA_DIR").is_some() {
+            cmd.arg("-NoProfile");
+        }
+        cmd.args(["-NoLogo", "-NoExit", "-Command"]);
+        let editor = include_str!("editor.ps1");
+        if agent_owned {
+            cmd.arg(format!("$global:__oriaAgentReader = $true\n{editor}"));
+        } else {
+            cmd.arg(editor);
+        }
     } else if std::path::Path::new(shell)
         .file_name()
         .is_some_and(|s| s.eq_ignore_ascii_case("cmd.exe"))
@@ -88,6 +106,8 @@ fn spawn(shell: &str, id: &str, dimensions: (u32, u32)) -> Result<Process, Strin
     }
     #[cfg(not(any(unix, windows)))]
     let _ = id;
+    #[cfg(not(windows))]
+    let _ = agent_owned;
     if let Some(home) = dirs::home_dir() {
         cmd.cwd(home);
     }
@@ -146,13 +166,15 @@ pub async fn execute(
         changed();
         return;
     }
+    let agent_owned = cfg!(windows) && manager.agent_client(&id).is_some();
     #[cfg(windows)]
-    if powershell(&shell) {
+    if powershell(&shell) && !agent_owned {
         manager.enable_powershell_editor(&id);
     }
     let initial = *sizes.borrow_and_update();
     let job = id.clone();
-    let process = tokio::task::spawn_blocking(move || spawn(&shell, &job, initial)).await;
+    let process =
+        tokio::task::spawn_blocking(move || spawn(&shell, &job, initial, agent_owned)).await;
     let Process {
         master,
         mut child,
@@ -189,14 +211,22 @@ pub async fn execute(
     let output_manager = manager.clone();
     let output_id = id.clone();
     let output_cancel = cancel.clone();
+    #[cfg(windows)]
+    let (answer_cursor_query, initial_cursor_query) = tokio::sync::oneshot::channel();
     #[cfg(unix)]
     let reader_finished = finished.clone();
     let runtime = tokio::runtime::Handle::current();
     let mut output = tokio::task::spawn_blocking(move || {
         let mut buf = [0; 16384];
+        #[cfg(windows)]
+        let mut cursor_probe = Some((answer_cursor_query, 0));
         #[cfg(unix)]
         let mut tail = None;
         loop {
+            #[cfg(windows)]
+            let offset = cursor_probe.as_ref().map_or(0, |(_, offset)| *offset);
+            #[cfg(not(windows))]
+            let offset = 0;
             let limit = buf.len();
             #[cfg(unix)]
             let limit = if let Some(fd) = &poll_fd {
@@ -227,19 +257,37 @@ pub async fn execute(
             } else {
                 limit
             };
-            match reader.read(&mut buf[..limit]) {
+            match reader.read(&mut buf[offset..limit]) {
                 Ok(0) => break,
                 Ok(n) => {
                     #[cfg(unix)]
                     if let Some(left) = tail.as_mut() {
                         *left -= n;
                     }
-                    if !output_cancel.is_cancelled() {
-                        runtime.block_on(output_manager.output(
-                            &output_id,
-                            &buf[..n],
-                            &output_cancel,
-                        ));
+                    let bytes = &buf[..offset + n];
+                    #[cfg(windows)]
+                    let bytes = if let Some((answer, _)) = cursor_probe.take() {
+                        // portable-pty uses PSEUDOCONSOLE_INHERIT_CURSOR. A fresh
+                        // ConPTY starts at 1,1 even when there is no input-owning
+                        // WebView available to answer this startup request.
+                        if bytes.len() < INITIAL_CURSOR_QUERY.len()
+                            && INITIAL_CURSOR_QUERY.starts_with(bytes)
+                        {
+                            cursor_probe = Some((answer, bytes.len()));
+                            continue;
+                        }
+                        let matches = bytes.starts_with(INITIAL_CURSOR_QUERY);
+                        let _ = answer.send(matches);
+                        if matches {
+                            &bytes[INITIAL_CURSOR_QUERY.len()..]
+                        } else {
+                            bytes
+                        }
+                    } else {
+                        bytes
+                    };
+                    if !bytes.is_empty() && !output_cancel.is_cancelled() {
+                        runtime.block_on(output_manager.output(&output_id, bytes, &output_cancel));
                     }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -250,7 +298,18 @@ pub async fn execute(
     let input_manager = manager.clone();
     let input_id = id.clone();
     let send = async move {
-        while let Some(event) = input.recv().await {
+        #[cfg(windows)]
+        let mut cursor_report = initial_cursor_query
+            .await
+            .ok()?
+            .then(|| Input::Data(b"\x1b[1;1R".to_vec()));
+        #[cfg(not(windows))]
+        let mut cursor_report = None;
+        // Send the initial report before any queued terminal input.
+        while let Some(event) = match cursor_report.take() {
+            Some(report) => Some(report),
+            None => input.recv().await,
+        } {
             let (bytes, authority, ack) = match event {
                 Input::Data(bytes) => (bytes, None, None),
                 Input::Reviewed(item) => {

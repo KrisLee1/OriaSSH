@@ -127,7 +127,7 @@ Agent 应在每次业务调用带上自己的显示名称，也可在其进程�
 
 直接输入 `oriassh`、`oriassh help`、`oriassh --help` 或 `oriassh -h` 均可离线查看相同的命令索引。用 `oriassh -V` 或 `oriassh --version --json` 查看版本。仅输入命令组名（例如 `oriassh forward`）也会显示该组帮助。`oriassh task --help` 显示开发任务命令，`oriassh help --json` 输出机器可读的命令索引。业务命令默认等待桌面审批、认证和执行完成。等待状态写入标准错误，最终 JSON 写入标准输出。用户在 OriaSSH 处理提醒后，原命令自动继续。Agent 工具返回运行中的会话句柄时，应继续读取同一会话。若要立即拿到回执，在命令组前加 `--no-wait`，例如 `oriassh --agent Codex --no-wait host list`。此模式下退出码 2 表示尚在进行；首次接入只返回接入请求时，获准后需再提交原命令。桌面未运行时，业务命令会尝试唤起随包安装的 OriaSSH。`desktop_access_denied` 表示当前进程无法访问本机通信端点。
 
-也可以使用 `--profile dev`。如需显式命名并核对短码，可运行 `oriassh --profile dev pair --name Dev`。下面示例使用该 profile，也可换成自己的 `--agent 名称`。需要在工具间隔离密钥存储时，可使用 `ORIASSH_AGENT_KEY_DIR`。
+也可以使用 `--profile dev`。如需显式命名并核对短码，可运行 `oriassh --profile dev pair --name Dev`。下面示例使用该 profile，也可换成自己的 `--agent 名称`。需要在工具间隔离密钥存储时，可使用 `ORIASSH_AGENT_KEY_DIR`。桌面会保护其启动环境指定的身份目录和应用工作区。本机文件写入、删除及上传下载都会检查相应路径；传输整个父目录时也会检查是否包含受保护目录。使用自定义身份目录时，请让桌面和 CLI 使用同一设置。
 
 设置「创建主机 → 每次询问」，并开启服务配置和转发配置后，可用下面的 `setup.json` 一次添加主机、端口服务及关联的本地转发。
 
@@ -153,7 +153,7 @@ oriassh --profile dev config apply --plan <planId> --json
 - **已有对象**。用 `host list`、`service list`、`forward list` 查询可见资源。草稿顶层指定 `hostId`，已有服务或转发在对应对象里指定 `id`。例如 `{"hostId":"…","host":{"name":"测试机"}}` 修改显示名。L 的目标端口或 R 的远端监听端口须与关联服务匹配。D 使用回环监听，可在转发草稿中用 `forward.serviceId` 追加同一主机上的服务，各服务使用自己的端口。要一次设置已有 D 转发的全部关联，提交 `{"hostId":"HOST","forward":{"id":"FORWARD","serviceIds":["SERVICE_A","SERVICE_B"]}}`。空数组表示解除所有关联。
 - **删除主机、服务或转发配置**。运行 `oriassh help delete` 查看三种草稿和提交步骤。用 `config list` 查找所属主机及资源 ID。草稿格式为 `{"hostId":"…","delete":{"kind":"forward","id":"…"}}`。`kind` 可以是 `host`、`service` 或 `forward`。删除主机时两个 ID 都填主机 ID。用 `config preview --file draft.json` 查看关联影响，再用 `config apply --plan PLAN_ID` 提交，按当前删除权限执行或在桌面确认。删除服务配置会同步停止并删除其关联的本地转发（L），包括在该主机按目标端口唯一匹配到该服务的旧规则。预览列出将删除的转发，以及会失去这些关联的其他服务。R/D 和无关的 L 规则保留。旧版本已留下的转发可按规则 ID 单独预览并确认删除。正在执行的服务动作或服务终端需要先结束。
 - **授权**。顶栏的「Agent 活动」显示当前活动身份数，点击可逐项处理。常驻 toast 上也可直接选择「始终允许」「本次允许」或「拒绝」。划走提醒后，该项仍在顶栏列表。「始终允许」更新对应的权限设置，可从设置或对应主机修改。配对短码、未提交的预览及尚待批准的计划有效期为五分钟。审批过期后需重新申请。
-- **结果**。退出码 0 表示本次查询、预览或操作成功，2 表示操作尚在进行或等待桌面用户，1 表示失败、拒绝、取消或过期。用 `operation list` 找回自己的操作 ID，再用 `operation status ID` 立即查询。`operation wait ID` 和 `task wait TASK_ID ID` 默认最多等待 60 秒，可用 `--timeout 秒数` 指定正整数。到时仍在进行则返回最新状态、`waitTimedOut: true` 和退出码 2；可以继续用原 ID 查询。需要取消时另行执行 `operation cancel ID`。`stale_plan` 表示工作区或权限自预览后有变动，需要重新预览。最近 64 次成功提交的回执按 Agent 保留，应用重启后仍可查询。
+- **结果**。退出码 0 表示本次查询、预览或操作成功，2 表示操作尚在进行或等待桌面用户，1 表示失败、拒绝、取消或过期。用 `operation list` 找回自己的操作 ID，再用 `operation status ID` 立即查询。`operation wait ID` 和 `task wait TASK_ID ID` 默认最多等待 60 秒，可用 `--timeout 秒数` 指定正整数。到时仍在进行则返回最新状态、`waitTimedOut: true` 和退出码 2；可以继续用原 ID 查询。需要取消时另行执行 `operation cancel ID`。`stale_plan` 表示工作区或权限自预览后有变动，需要重新预览。普通操作的已完成回执在内存中保留最多五分钟。高频调用会优先淘汰最早的已完成回执，活动请求的配额单独计算。最近 64 次成功配置提交的回执按 Agent 保留，应用重启后仍可查询。
 - **配置范围**。草稿支持手动主机的连接资料与跳板、服务端口与检查、执行身份，以及 L/R/D 转发的启动与重连策略。凭证管理、Agent 默认账户、首次指纹信任和服务执行开关通过桌面控制。SSH 配置来源的连接资料仍由原文件维护。
 
 ### Agent 权限预设和审批
@@ -191,6 +191,14 @@ oriassh --agent Codex file list local /absolute/project
 oriassh --agent Codex file read local /absolute/project/report.txt
 oriassh --agent Codex exec local --cwd /absolute/project -- /usr/bin/printf '%s\n' ready
 oriassh --agent Codex terminal open local
+```
+
+在 Windows PowerShell 中，用盘符开头的绝对路径指定本机目录和文件。把下例的目录替换成已授权的项目目录。直接执行命令时使用 `.exe` 的绝对路径，内置诊断 `whoami` 可直接使用。Agent 的本机项目目录授权接受本地盘符路径，当前不接受 UNC 共享路径（例如 `\\server\share`）。
+
+```powershell
+$project = 'C:\Projects\Demo'
+oriassh --agent Codex file list local $project
+oriassh --agent Codex exec local --cwd $project -- "$env:SystemRoot\System32\whoami.exe"
 ```
 
 本机文件操作需要同时具备该操作的权限和目标目录的授权。项目授权目录用于选择允许 Agent 开展开发工作的路径。上传和下载仍分别检查传输权限。本机直接命令使用程序的绝对路径，内置诊断可直接用命令名。通过 CLI 打开的本机终端可通过会话 ID 读取、预填、执行和关闭，也可从桌面接管。读取已显式分享的本机终端命令历史时可继续用 `terminal history`。
@@ -231,6 +239,8 @@ oriassh service template draft dsh --host HOST_ID --port 13081 > dsh.json
 oriassh --agent Codex config preview --file dsh.json
 oriassh --agent Codex config apply --plan PLAN_ID
 ```
+
+Windows PowerShell 5.1 和 PowerShell 7 都可以使用上面的 `>` 将草稿写到文件，再用 `config preview --file dsh.json` 预览。CLI 的 JSON、SVG 和终端命令文本输入接受 UTF-8（可带 BOM）和带 BOM 的 UTF-16LE。通过 `file write` 或 `task write` 写入二进制文件时，将原文件路径传给 `--file` 即可上传原始字节。
 
 导入已有服务时，使用 `oriassh service template draft dsh --host HOST_ID --service SERVICE_ID > dsh.json`，然后执行同样的预览和应用命令。预览包含原有与替换后的动作、状态及健康检查。当 Agent 尚无权访问全部关联主机时，旧命令和检查仅在桌面预览中显示。应用前在桌面核对本次替换。已有端口、关联转发、SSH 身份和执行开关继续使用；原端口为空时取模板默认值。名称、分类、图标和颜色按模板更新。
 
@@ -954,7 +964,7 @@ OriaSSH 也可作为系统的 `vnc://` 链接处理程序。直接打开链接�
 SSH 终端先申请 `xterm-256color` PTY，再启动服务器的交互 Shell；服务端拒绝时会显示错误。支持 UTF-8、ANSI 颜色、滚动、查找、清屏、远端尺寸变化及 vi 等全屏程序。Shell 的环境和权限由远端账号决定。普通交互终端固定不发送本机环境变量；包含 `SendEnv` 的来源会在连接表单中说明此设置将被忽略，无需反复开启开关。其他不支持配置仍会阻止连接；专用预设终端继续遵守服务编辑器保存的环境策略。
 
 - `Ctrl+C` 发送远端中断，`Ctrl+D` 发送 EOF，`Ctrl+Z` 挂起前台作业；`Ctrl+U` 按远端行编辑规则处理。
-- 终端右键菜单提供复制、粘贴、查找、清屏；菜单显示对应快捷键，也可用菜单键或 `Shift+F10` 打开。复制使用 macOS `Cmd+C` / 其他平台 `Ctrl+Shift+C`，粘贴使用系统快捷键或 `Ctrl+Shift+V`。系统拒绝剪贴板访问时使用系统粘贴快捷键。
+- 终端右键菜单提供复制、粘贴、查找和清屏，也可用菜单键或 `Shift+F10` 打开。复制使用 macOS `Cmd+C` 或其他平台的 `Ctrl+Shift+C`。Windows 可直接按 `Ctrl+V` 粘贴，macOS 可按 `Cmd+V`。使用菜单或 `Ctrl+Shift+V` 时，如果系统限制剪贴板读取，会打开手动粘贴框。
 - 多行或含控制字符的粘贴会先展示内容，确认后才发送；单次粘贴上限 256 KiB。
 - `Cmd+F` / `Ctrl+F` 打开当前终端查找；Enter / Shift+Enter 查找下一个 / 上一个，Escape 返回终端。`Cmd+K` / `Ctrl+Shift+K` 清屏；普通 `Ctrl+C/D/Z/U/L/K` 保留远端语义。
 

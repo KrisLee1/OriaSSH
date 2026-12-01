@@ -46,6 +46,6 @@ jobs:
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --all --check
       - name: Native icon, updater and configuration regressions
         run: 'cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- --skip credentials::tests::'
-      - name: Isolated loopback SSH integration tests
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --test local_forward --test commands_exec --test terminal_pty --test supervision --test service_controller
+      - name: Agent CLI and isolated loopback SSH integration tests
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --bin oriassh --test cli_help --test local_forward --test commands_exec --test terminal_pty --test supervision --test service_controller
       - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings

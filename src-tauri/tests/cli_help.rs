@@ -160,6 +160,9 @@ fn every_indexed_command_is_searchable_and_common_workflows_are_linked() {
 
 #[test]
 fn offline_service_templates_generate_config_input_and_reject_invalid_overrides() {
+    let guide = String::from_utf8(help(&["help", "service", "template"])).unwrap();
+    assert!(guide.contains("Windows PowerShell 5.1"));
+
     let value =
         |args: &[&str]| -> serde_json::Value { serde_json::from_slice(&help(args)).unwrap() };
     let list = value(&["service", "template", "list"]);
@@ -213,6 +216,25 @@ fn offline_service_templates_generate_config_input_and_reject_invalid_overrides(
         assert!(!out.status.success());
         assert!(out.stdout.is_empty());
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn redirected_draft_preserves_unicode_in_legacy_console_code_pages() {
+    let exe = "/opt/中文🚀/dsh";
+    let output = help(&[
+        "service",
+        "template",
+        "draft",
+        "dsh",
+        "--host",
+        "fixture",
+        "--executable",
+        exe,
+    ]);
+    assert!(output.is_ascii());
+    let draft: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(draft["service"]["executable"], exe);
 }
 
 #[test]

@@ -50,6 +50,47 @@ struct Fixture {
 }
 
 #[test]
+fn completed_receipts_do_not_block_other_agents_or_evict_live_requests() {
+    let mut requests = Requests::default();
+    let pending = || {
+        Work::Pair(Pair {
+            name: "QA".into(),
+            code: None,
+        })
+    };
+    let live = requests.insert("waiting", pending(), true).unwrap();
+    let mut last = String::new();
+    for _ in 0..300 {
+        last = requests.insert("reader", pending(), true).unwrap();
+        requests
+            .entry("reader", &last)
+            .unwrap()
+            .finish(json!({"status":"completed"}));
+    }
+    requests.insert("other", pending(), true).unwrap();
+    assert!(requests.entry("waiting", &live).unwrap().waiting);
+    assert_eq!(
+        status(&last, requests.entry("reader", &last).unwrap())["status"],
+        "completed"
+    );
+    assert_eq!(
+        requests
+            .entries
+            .values()
+            .filter(|e| matches!(e.work, Work::Done(_)))
+            .count(),
+        256
+    );
+    for _ in 1..16 {
+        requests.insert("other", pending(), true).unwrap();
+    }
+    assert_eq!(
+        requests.insert("other", pending(), true),
+        Err("request_limit".into())
+    );
+}
+
+#[test]
 fn activity_snapshot_reuses_the_permission_view_until_configuration_changes() {
     let f = Fixture::new();
     f.setup();
@@ -3786,8 +3827,56 @@ fn first_forward_start_resumes_the_same_operation_after_scope_approval() {
 }
 
 #[test]
+#[cfg(windows)]
+fn local_policy_rejects_paths_the_windows_runtime_cannot_use() {
+    let f = Fixture::new();
+    f.setup();
+    let snapshot = view(&f.state);
+    let preview = snapshot["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["id"] == "alpha")
+        .unwrap()["permissionPreview"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let revision = snapshot["revision"].as_u64().unwrap();
+    let set_command = |program: &str| Edit::LocalFixedCommand {
+        agent: "alpha".into(),
+        argv: vec![program.into(), "argument".into()],
+        add: true,
+        preview: Some(preview.clone()),
+    };
+    assert_eq!(
+        edit_policy(&f.state, revision, set_command(r"C:\Tools\build.cmd")),
+        Err("invalid_command".into())
+    );
+    for path in [r"\\example.invalid\share", r"C:relative"] {
+        let add = Edit::LocalDirectories {
+            agent: "alpha".into(),
+            paths: vec![path.into()],
+            add: true,
+        };
+        assert_eq!(
+            edit_policy(&f.state, revision, add),
+            Err("invalid_directory".into())
+        );
+    }
+    f.edit(set_command(r"C:\Program Files\Example\build.EXE"));
+    f.edit(Edit::LocalDirectories {
+        agent: "alpha".into(),
+        paths: vec![f._temp.path().to_owned()],
+        add: true,
+    });
+}
+
+#[test]
 fn runtime_operations_request_only_their_hosts_and_require_both_relay_endpoints() {
     let f = Fixture::new();
+    let local = f._temp.path().join("transfer-fixture");
+    std::fs::create_dir(&local).unwrap();
+    let local = local.canonicalize().unwrap().to_str().unwrap().to_owned();
     run(
         &f.state,
         "alpha",
@@ -3842,7 +3931,7 @@ fn runtime_operations_request_only_their_hosts_and_require_both_relay_endpoints(
                 host: "source".into(),
                 direction: remote::Direction::Upload,
                 remote: "/srv/files".into(),
-                local: "/tmp/fixture".into(),
+                local: local.clone(),
             },
         ),
         (
@@ -3851,7 +3940,7 @@ fn runtime_operations_request_only_their_hosts_and_require_both_relay_endpoints(
                 host: "source".into(),
                 direction: remote::Direction::Download,
                 remote: "/srv/files/a".into(),
-                local: "/tmp/fixture".into(),
+                local,
             },
         ),
         ("relay", relay()),

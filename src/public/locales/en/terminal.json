@@ -69,6 +69,7 @@
   "clipboardFallback": "Use the system copy/paste shortcut in the terminal.",
   "pasteTitle": "Review paste",
   "pasteHint": "This text may execute multiple commands. Review it before sending.",
+  "pasteManualHint": "Press {{shortcut}} to paste text into the field.",
   "sendPaste": "Send to terminal",
   "mode": "Execution mode",
   "modeCommand": "Visual interface",

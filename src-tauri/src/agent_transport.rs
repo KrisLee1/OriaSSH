@@ -356,6 +356,9 @@ fn serve(
             return;
         };
         loop {
+            let Ok(permit) = slots.clone().acquire_owned().await else {
+                break;
+            };
             #[cfg(unix)]
             let Ok((stream, _)) = listener.accept().await
             else {
@@ -370,9 +373,6 @@ fn serve(
                     break;
                 };
                 std::mem::replace(&mut listener, next)
-            };
-            let Ok(permit) = slots.clone().try_acquire_owned() else {
-                continue;
             };
             let app = app.clone();
             let key = key.clone();
@@ -597,6 +597,25 @@ pub async fn observe(
     (reply["status"] == "observing").then_some(stream)
 }
 
+#[cfg(windows)]
+async fn connect_pipe(address: &str) -> io::Result<ClientStream> {
+    use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;
+    let options = tokio::net::windows::named_pipe::ClientOptions::new();
+    tokio::time::timeout(TIMEOUT, async {
+        loop {
+            match options.open(address) {
+                Ok(stream) => return Ok(stream),
+                Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Err(e) => return Err(endpoint_error(e)),
+            }
+        }
+    })
+    .await
+    .map_err(|_| io::Error::new(io::ErrorKind::WouldBlock, "desktop_busy"))?
+}
+
 async fn connected_request(
     profile: &str,
     body: Value,
@@ -625,9 +644,7 @@ async fn connected_request(
         .await
         .map_err(endpoint_error)?;
     #[cfg(windows)]
-    let mut stream = tokio::net::windows::named_pipe::ClientOptions::new()
-        .open(endpoint.address)
-        .map_err(endpoint_error)?;
+    let mut stream = connect_pipe(&endpoint.address).await?;
     tokio::time::timeout(TIMEOUT, async {
         let nonce = Uuid::new_v4().to_string();
         write(&mut stream, &nonce).await?;
@@ -665,6 +682,24 @@ async fn connected_request(
 #[cfg(all(test, windows))]
 mod windows_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn busy_pipe_waits_for_the_next_listener() {
+        let name = format!(r"\\.\pipe\OriaSSH-test-{}", Uuid::new_v4());
+        let first = pipe(&name, true).unwrap();
+        let _first_client = connect_pipe(&name).await.unwrap();
+        first.connect().await.unwrap();
+        let connect = connect_pipe(&name);
+        tokio::pin!(connect);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(25), &mut connect)
+                .await
+                .is_err()
+        );
+        let next = pipe(&name, false).unwrap();
+        let _second_client = connect.await.unwrap();
+        next.connect().await.unwrap();
+    }
     #[tokio::test]
     async fn private_pipe_and_protected_profile_round_trip() {
         let name = format!(r"\\.\pipe\OriaSSH-test-{}", Uuid::new_v4());

@@ -139,11 +139,13 @@ pub(super) async fn start(
                     local_path.join(name)
                 }
             };
-            // The workspace contains the Agent policy and local identity keys.
-            let private = tokio::fs::canonicalize(state.path.parent().ok_or("invalid_workspace")?)
-                .await
-                .map_err(|_| "invalid_workspace")?;
-            if selected.starts_with(&private) || private.starts_with(&selected) {
+            let protection_state = state.clone();
+            if tokio::task::spawn_blocking(move || {
+                local::protected_transfer(&protection_state, &selected)
+            })
+            .await
+            .map_err(|_| "invalid_workspace")??
+            {
                 return Err("protected_workspace".into());
             }
             let local = entry(Fs::Local, None, local).await?;

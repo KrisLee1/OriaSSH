@@ -30,14 +30,26 @@
 
 !macro OriaCliPath ARG
   !if "${BUNDLEID}" == "com.oria-tunnel"
-    nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\cli\cli-path.ps1" ${ARG}'
+    Push $0
+    nsExec::ExecToLog /TIMEOUT=30000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\cli\cli-path.ps1" ${ARG}'
     Pop $0
-    SendMessage 0xffff 0x001A 0 "STR:Environment" /TIMEOUT=2000
+    ${If} $0 == 0
+      SendMessage 0xffff 0x001A 0 "STR:Environment" /TIMEOUT=2000
+    ${Else}
+      DetailPrint "Could not update the user PATH for oriassh (PowerShell exit: $0)."
+      ${If} $PassiveMode <> 1
+        MessageBox MB_OK|MB_ICONEXCLAMATION "Could not update the user PATH for oriassh." /SD IDOK
+      ${EndIf}
+      SetErrorLevel 3
+    ${EndIf}
+    Pop $0
   !endif
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
-  !insertmacro OriaCliPath "-Remove"
+  ${If} $UpdateMode <> 1
+    !insertmacro OriaCliPath "-Remove"
+  ${EndIf}
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL

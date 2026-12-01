@@ -69,6 +69,7 @@
   "clipboardFallback": "請在終端機使用系統複製/貼上快捷鍵。",
   "pasteTitle": "核對貼上內容",
   "pasteHint": "這些內容可能執行多條命令，請核對後再傳送。",
+  "pasteManualHint": "在輸入框中按 {{shortcut}} 貼上文字。",
   "sendPaste": "傳送至終端機",
   "mode": "執行方式",
   "modeCommand": "視覺化介面",

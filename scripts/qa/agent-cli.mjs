@@ -8,8 +8,14 @@ import http from "node:http";
 import { randomUUID } from "node:crypto";
 import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { once } from "node:events";
+import { createInterface } from "node:readline";
 
-const temp = fs.mkdtempSync(path.join(os.tmpdir(), "oria-agent-"));
+const windows = process.platform === "win32";
+// Tauri treats an absolute Windows frontendDist as a file URL. Keep the
+// embedded QA assets on the project drive and pass a relative filesystem path.
+const tempRoot = windows ? path.resolve("outputs", "agent-cli") : os.tmpdir();
+fs.mkdirSync(tempRoot, { recursive: true });
+const temp = fs.mkdtempSync(path.join(tempRoot, "oria-agent-"));
 const ui = path.join(temp, "ui"),
   empty = path.join(temp, "ssh_config");
 const profile = path.join(temp, "data");
@@ -17,11 +23,13 @@ const env = {
   ...process.env,
   ORIASSH_TEST_DATA_DIR: profile,
   ORIASSH_TEST_SSH_CONFIG: empty,
-  ORIASSH_AGENT_KEY_DIR: path.join(profile, "agent-cli", "profiles"),
+  ORIASSH_AGENT_KEY_DIR: path.join(temp, "cli-identities", "profiles"),
 };
 delete env.ORIASSH_AGENT_NAME;
 delete env.SSH_AUTH_SOCK;
-const executable = process.platform === "win32" ? ".exe" : "";
+const executable = windows ? ".exe" : "";
+const posixRemote = !windows;
+if (windows) env.WEBVIEW2_USER_DATA_FOLDER = path.join(temp, "webview");
 const debug = path.resolve("src-tauri/target/debug");
 let cli = path.join(debug, "oriassh" + executable);
 const token = "/" + randomUUID();
@@ -46,8 +54,14 @@ const isolatedLogin = (host) => "primary:" + host;
 const layeredDownloads = path.join(fs.realpathSync(temp), "downloads");
 const layeredLocalDirectory = path.join(fs.realpathSync(temp), "local-project");
 const shellHome = path.join(fs.realpathSync(temp), "shell-home");
-const layeredLocalDiagnostic = process.platform === "win32" ? ["whoami"] : ["uname", "-s"];
+const layeredLocalDiagnostic = windows ? ["whoami"] : ["uname", "-s"];
+const layeredLocalArgs = windows
+  ? [process.execPath, "-e",
+    "if (process.cwd() !== process.argv[3]) process.exit(10); process.stdout.write(process.argv.slice(1, 3).map(value => '[' + value + ']').join(''))",
+    "--", "--json", 'local argv é "quoted"', layeredLocalDirectory]
+  : ["/usr/bin/printf", "[%s][%s]", "--json", 'local argv é "quoted"'];
 let discovery;
+let fixtureReports;
 let app,
   timer,
   plan,
@@ -94,7 +108,51 @@ let finish;
 const complete = new Promise((resolve) => {
   finish = resolve;
 });
+const waitingProcesses = new Set();
 const pending = ["starting","running","connecting","waiting_for_input","waiting_for_access","waiting_for_pairing","waiting_for_auth","waiting_for_trust","waiting_for_transfer","waiting_for_approval"];
+function fixtureBinary(built) {
+  if (!windows) return built;
+  const copy = path.join(temp, path.basename(built));
+  fs.copyFileSync(built, copy);
+  return copy;
+}
+
+async function fixtureReady(child, announcement) {
+  const lines = createInterface({ input: child.stdout });
+  const ready = async () => {
+    for await (const line of lines) {
+      const match = line.match(announcement);
+      if (match) return match;
+    }
+    throw Error("Fixture exited before announcing " + announcement);
+  };
+  try {
+    return await Promise.race([ready(), once(child, "error"), new Promise((_, reject) => {
+      setTimeout(() => reject(Error("Fixture did not announce " + announcement)), 10000).unref();
+    })]);
+  } finally {
+    lines.close();
+  }
+}
+
+async function stopFixture(child) {
+  if (!child.pid || child.exitCode !== null || child.signalCode) return;
+  const exited = once(child, "exit");
+  child.stdin.end("\n");
+  const cleanup = setTimeout(() => child.kill(), 5000);
+  try {
+    await exited;
+  } finally {
+    clearTimeout(cleanup);
+  }
+}
+
+async function terminate(child) {
+  if (!child?.pid || child.exitCode !== null || child.signalCode) return;
+  const exited = once(child, "exit");
+  child.kill();
+  await exited;
+}
 function invoke(profileName, args, expect, input) {
   const mode = pending.includes(expect) ? ["--no-wait"] : [];
   const child = spawnSync(cli, ["--profile", profileName, ...mode, ...args], {
@@ -119,6 +177,8 @@ function invoke(profileName, args, expect, input) {
 let waitingCommand;
 async function startWaiting(args, expected, profileName = "alpha", stdin) {
   const child = spawn(cli, ["--profile", profileName, ...args], {env, stdio:[stdin === undefined ? "ignore" : "pipe","pipe","pipe"]});
+  waitingProcesses.add(child);
+  child.once("close", () => waitingProcesses.delete(child));
   if (stdin !== undefined) child.stdin.end(stdin);
   let output = "";
   child.stdout.setEncoding("utf8").on("data", chunk => { output += chunk; });
@@ -130,7 +190,7 @@ async function startWaiting(args, expected, profileName = "alpha", stdin) {
     assert.equal(result.status, status);
     return result;
   };
-  const lines = (await import("node:readline")).createInterface({input:child.stderr});
+  const lines = createInterface({ input: child.stderr });
   for await (const line of lines) {
     const progress = JSON.parse(line);
     if (progress.status === expected) {
@@ -177,7 +237,11 @@ async function stage(name) {
     case "layeredFixture":
       fs.mkdirSync(layeredDownloads);
       fs.mkdirSync(layeredLocalDirectory);
-      return { port: draft.host.port, blockedLogin, profile: layeredProfile, downloads: layeredDownloads, localDirectory: layeredLocalDirectory };
+      return {
+        port: draft.host.port, blockedLogin, profile: layeredProfile,
+        downloads: layeredDownloads, localDirectory: layeredLocalDirectory,
+        localDeleteTarget: path.join(layeredLocalDirectory, "empty"),
+      };
     case "layeredRegister":
       return invoke(layeredProfile, ["capabilities"], "ok");
     case "layeredLocalDefault": {
@@ -194,7 +258,7 @@ async function stage(name) {
     case "layeredLocalDefaultApproved": {
       const receipt = await waitingCommand("completed", 0);
       assert.equal(receipt.result.exitCode, 0);
-      if (process.platform === "win32") assert.ok(receipt.result.stdout.data.trim());
+      if (windows) assert.ok(receipt.result.stdout.data.trim());
       else assert.equal(receipt.result.stdout.data.trim(), os.type());
       assert.equal(invoke(layeredProfile, ["capabilities", "local"], "ok").target.access, "ask");
       return {};
@@ -209,6 +273,24 @@ async function stage(name) {
       const read = run(["file", "read", "local", original]);
       assert.equal(read.result.version, written.result.version);
       assert.deepEqual(Buffer.from(read.result.data, "base64"), initial);
+      if (windows) {
+        const paged = path.join(layeredLocalDirectory, "Paged.bin");
+        const contents = Buffer.alloc(1024 * 1024, 0x3d);
+        fs.writeFileSync(paged, contents);
+        const mixedCase = path.join(layeredLocalDirectory, "pAgEd.BIN");
+        const input = fs.existsSync(mixedCase) ? mixedCase : paged;
+        const start = performance.now();
+        for (let offset = 0; offset < contents.length; offset += 32768) {
+          const block = run(["file", "read", "local", input, "--offset", String(offset)]).result;
+          const bytes = Buffer.from(block.data, "base64");
+          assert.equal(block.offset, offset);
+          assert.equal(bytes.length, 32768);
+          assert.deepEqual(bytes, contents.subarray(offset, offset + bytes.length));
+          assert.equal(block.nextOffset, offset + bytes.length === contents.length ? null : offset + bytes.length);
+        }
+        console.log("Local CLI 1 MiB paged read (ms)", Math.round(performance.now() - start));
+        fs.unlinkSync(paged);
+      }
       const overwrite = ["file", "write", "local", original, "--file", "-", "--overwrite", read.result.version];
       const changed = run(overwrite, "completed", updated);
       assert.notEqual(changed.result.version, read.result.version);
@@ -235,10 +317,10 @@ async function stage(name) {
       return {};
     }
     case "layeredLocalExec":
-      return startWaiting(["exec", "local", "--cwd", layeredLocalDirectory, "--", "/usr/bin/printf", "[%s][%s]", "--json", "local argv é"], "waiting_for_approval", layeredProfile);
+      return startWaiting(["exec", "local", "--cwd", layeredLocalDirectory, "--", ...layeredLocalArgs], "waiting_for_approval", layeredProfile);
     case "layeredLocalExecApproved": {
       const receipt = await waitingCommand("completed", 0);
-      assert.deepEqual(receipt.result.stdout, { encoding: "utf8", data: "[--json][local argv é]", truncated: false });
+      assert.deepEqual(receipt.result.stdout, { encoding: "utf8", data: '[--json][local argv é "quoted"]', truncated: false });
       assert.deepEqual(receipt.result.stderr, { encoding: "utf8", data: "", truncated: false });
       assert.equal(receipt.result.exitCode, 0);
       return {};
@@ -249,10 +331,19 @@ async function stage(name) {
       assert.ok(layeredLocalSession);
       return result.result;
     }
+    case "layeredLocalTerminalStageManual": {
+      const command = 'Write-Output ("OriaSSH" + " terminal OK")';
+      const staged = invoke(layeredProfile, ["terminal", "send", layeredLocalSession, "--stdin"], "completed", Buffer.from(command));
+      assert.equal(staged.result.staged, true);
+      assert.equal(staged.result.sessionId, layeredLocalSession);
+      return { command };
+    }
     case "layeredLocalTerminalStage": {
       const run = (args, status = "completed", input) => invoke(layeredProfile, args, status, input);
       assert.ok(run(["terminal", "sessions"], "ok").items.some(it => it.sessionId === layeredLocalSession && it.local && it.agentAttached));
-      const command = "printf '%s%s:%s:%s\\n' 'C007' '-LOCAL' \"$ZDOTDIR\" \"$PWD\"";
+      const command = windows
+        ? "$fixtureDir = '" + shellHome.replaceAll("'", "''") + "'; Set-Location -LiteralPath $fixtureDir -ErrorAction Stop; if ($PWD.ProviderPath -eq $fixtureDir) { Write-Output ('C007' + '-LOCAL-READY') }"
+        : "printf '%s%s:%s:%s\\n' 'C007' '-LOCAL' \"$ZDOTDIR\" \"$PWD\"";
       const staged = run(["terminal", "send", layeredLocalSession, "--stdin"], "completed", Buffer.from(command));
       assert.equal(staged.result.staged, true);
       assert.equal(staged.result.sessionId, layeredLocalSession);
@@ -263,14 +354,40 @@ async function stage(name) {
       assert.equal(submitted.result.sessionId, layeredLocalSession);
       assert.equal(submitted.result.submitted, true);
       const end = Date.now() + 7000;
+      let output = "";
       while (Date.now() < end) {
         const result = invoke(layeredProfile, ["terminal", "read", layeredLocalSession], "ok");
         assert.equal(result.encoding, "base64");
-        const output = Buffer.from(result.data, "base64").toString();
-        if (output.includes("C007-LOCAL:" + shellHome + ":" + shellHome)) return {};
+        output = Buffer.from(result.data, "base64").toString();
+        const expected = windows ? "C007-LOCAL-READY" : "C007-LOCAL:" + shellHome + ":" + shellHome;
+        if (output.includes(expected)) return {};
         await new Promise(resolve => setTimeout(resolve, 100));
       }
-      throw Error("Local terminal did not use its isolated startup and working directory");
+      throw Error("Local terminal did not use its isolated startup and working directory. Replay: " + JSON.stringify(output.slice(-2400)));
+    }
+    case "layeredLocalPasteInput":
+      return startWaiting(["terminal", "send", layeredLocalSession, "--execute", "--stdin"],
+        "waiting_for_approval", layeredProfile,
+        Buffer.from('$value = Read-Host ("C007" + "-PASTE-PROMPT"); Write-Output ("C007" + "-PASTE-RESULT=" + $value)'));
+    case "layeredLocalPasteTurn":
+      await waitingCommand("completed", 0);
+      return startWaiting(["terminal", "request-input", layeredLocalSession], "waiting_for_input", layeredProfile);
+    case "layeredLocalPastePending": {
+      const state = invoke(layeredProfile, ["terminal", "status", layeredLocalSession], "ok");
+      assert.equal(state.inputOwner, "desktop", "Pasting text must not submit the input turn");
+      return {};
+    }
+    case "layeredLocalPasteComplete": {
+      const submitted = await waitingCommand("completed", 0);
+      assert.equal(submitted.result.sessionId, layeredLocalSession);
+      const state = invoke(layeredProfile, ["terminal", "status", layeredLocalSession], "ok");
+      assert.equal(state.inputOwner, "agent");
+      for (let attempt = 0; attempt < 40; attempt++) {
+        const result = invoke(layeredProfile, ["terminal", "read", layeredLocalSession], "ok");
+        if (Buffer.from(result.data, "base64").toString().includes("C007-PASTE-RESULT=terminal-paste")) return {};
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      throw Error("PowerShell did not receive the pasted input in its original session");
     }
     case "layeredLocalRevoked": {
       invoke(layeredProfile, ["terminal", "read", layeredLocalSession], "error");
@@ -286,7 +403,7 @@ async function stage(name) {
       return startWaiting(["exec", devHost, "--", "uname", "-s"], "waiting_for_auth", layeredProfile);
     case "layeredAuthenticated": {
       const receipt = await waitingCommand("completed", 0);
-      assert.match(receipt.result.stdout.data, /^(Darwin|Linux)/);
+      assert.match(receipt.result.stdout.data, /^(Darwin|Linux|MINGW|MSYS)/);
       return {};
     }
     case "layeredRequestDirectory":
@@ -306,8 +423,10 @@ async function stage(name) {
       const logins = run(["host", "logins", devHost], "ok");
       assert.equal(logins.currentLoginId, isolatedLogin(devHost));
       assert.deepEqual(logins.items.map(account => account.id), [isolatedLogin(devHost)]);
-      run(["file", "write", devHost, path.join(readRoot, "quiet.txt"), "--file", "-", "--login", isolatedLogin(devHost)], "completed", Buffer.from("quiet write"));
-      assert.equal(fs.readFileSync(path.join(readRoot, "quiet.txt"), "utf8"), "quiet write");
+      if (posixRemote) {
+        run(["file", "write", devHost, path.join(readRoot, "quiet.txt"), "--file", "-", "--login", isolatedLogin(devHost)], "completed", Buffer.from("quiet write"));
+        assert.equal(fs.readFileSync(path.join(readRoot, "quiet.txt"), "utf8"), "quiet write");
+      }
       return startWaiting(["exec", devHost, "--", "fixture-once", "--json", "--help"], "waiting_for_approval", layeredProfile);
     }
     case "layeredQuietApproved": {
@@ -318,7 +437,9 @@ async function stage(name) {
     }
     case "layeredFixed": {
       const run = (args, status) => invoke(layeredProfile, args, status);
-      assert.equal(run(["exec", devHost, "--", "/usr/bin/printf", "fixed"], "completed").result.exitCode, 0);
+      const fixed = run(["exec", devHost, "--", "/usr/bin/printf", "fixed"], "completed").result;
+      assert.equal(fixed.exitCode, 0);
+      assert.equal(fixed.stdout.data, "fixed");
       const changed = run(["exec", devHost, "--", "/usr/bin/printf", "different"], "waiting_for_approval");
       run(["operation", "cancel", changed.operationId], "cancelled");
       return {};
@@ -355,6 +476,7 @@ async function stage(name) {
       assert.equal(receipt.result.stdout.data, "once-ok");
       assert.equal(receipt.result.stderr.data, "once-error");
       assert.equal(receipt.result.exitCode, 7);
+      if (!posixRemote) return {};
       run(["file", "rename", devHost, path.join(readRoot, "quiet.txt"), "trusted.txt"]);
       assert.equal(fs.readFileSync(path.join(readRoot, "trusted.txt"), "utf8"), "quiet write");
       const task = run(["task", "open", devHost, readRoot, "--login", isolatedLogin(devHost)], "ready").result.taskId;
@@ -876,6 +998,19 @@ async function stage(name) {
         "waiting_for_approval",
       ).operationId;
       return { id: featureOperation };
+    }
+    case "protectedDownload": {
+      const dest = path.join(env.ORIASSH_AGENT_KEY_DIR, "download-test");
+      fs.mkdirSync(dest);
+      const receipt = invoke("operator", ["transfer", "download", "qa-target", "/Artifacts", dest], "waiting_for_approval");
+      featureOperation = receipt.operationId;
+      return { id: receipt.operationId };
+    }
+    case "protectedDownloadResult": {
+      const receipt = invoke("operator", ["operation","wait", featureOperation], "error");
+      assert.equal(receipt.result.code, "protected_workspace");
+      assert.deepEqual(fs.readdirSync(path.join(env.ORIASSH_AGENT_KEY_DIR, "download-test")), []);
+      return {};
     }
     case "queueTransferPause": {
       const local = path.join(temp, "pause-resume.bin");
@@ -1449,11 +1584,11 @@ async function stage(name) {
     case "desktopTyped":
       for (
         let i = 0;
-        i < 100 && !fs.existsSync(path.join(readRoot, "desktop-typed"));
+        i < 100 && !fs.existsSync(path.join(fixtureReports, "desktop-typed"));
         i++
       )
         await new Promise((resolve) => setTimeout(resolve, 30));
-      assert.ok(fs.existsSync(path.join(readRoot, "desktop-typed")));
+      assert.ok(fs.existsSync(path.join(fixtureReports, "desktop-typed")));
       return {};
     case "activityExec":
       runtimeId = invoke("alpha", ["exec", hostId, "--", "fixture-activity"], "waiting_for_approval").operationId;
@@ -1462,7 +1597,7 @@ async function stage(name) {
       invoke("alpha", ["exec", hostId, "--", "fixture-other"], "waiting_for_approval");
       return {};
     case "activityExecDone":
-      fs.writeFileSync(path.join(readRoot, "activity-complete"), "");
+      fs.writeFileSync(path.join(fixtureReports, "activity-complete"), "");
       invoke("alpha", ["operation", "wait", runtimeId], "completed");
       return {};
     case "longCommand": {
@@ -1776,10 +1911,12 @@ const server = http.createServer(async (req, res) => {
   }
   res.setHeader("Access-Control-Allow-Origin", req.headers.origin);
   res.setHeader("Content-Type", "application/json");
+  let stageName;
   try {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const { name, error, drag } = JSON.parse(Buffer.concat(chunks));
+    stageName = name;
     if (
       name === "swipe" &&
       process.platform === "darwin" &&
@@ -1813,7 +1950,8 @@ const server = http.createServer(async (req, res) => {
   } catch (error) {
     res.statusCode = 400;
     res.end(JSON.stringify({ error: String(error) }));
-    finish(error);
+    // A failed stage must reach the probe's finally blocks before shutdown.
+    if (stageName === "failure") finish(error);
   }
 });
 try {
@@ -1843,9 +1981,10 @@ try {
         (v) => v.target?.name === "oria_ssh_lib" && v.executable,
       )?.executable;
     assert.ok(bin);
+    const serverBinary = fixtureBinary(bin);
     for (let i = 0; i < 2; i++) {
       const child = spawn(
-        bin,
+        serverBinary,
         [
           "files::tests::serve_workspace_fixture",
           "--exact",
@@ -1855,16 +1994,8 @@ try {
         { stdio: ["pipe", "pipe", "inherit"] },
       );
       sftpServers.push(child);
-      const lines = await import("node:readline").then((m) =>
-        m.createInterface({ input: child.stdout }),
-      );
-      for await (const line of lines) {
-        const port = line.match(/ISOLATED_SFTP_PORT=(\d+)/);
-        if (port) {
-          sftpPorts.push(Number(port[1]));
-          break;
-        }
-      }
+      const [, port] = await fixtureReady(child, /ISOLATED_SFTP_PORT=(\d+)/);
+      sftpPorts.push(Number(port));
     }
     assert.equal(sftpPorts.length, 2);
   }
@@ -1877,18 +2008,19 @@ try {
       "src-tauri/Cargo.toml",
       "--example",
       "service_fixture",
-    ]);
+    ], { stdio: "inherit" });
     fixture = spawn(
-      path.join(debug, "examples", "service_fixture" + executable),
+      fixtureBinary(path.join(debug, "examples", "service_fixture" + executable)),
       [],
-      { stdio: ["ignore", "pipe", "inherit"] },
+      { stdio: ["pipe", "pipe", "inherit"] },
     );
-    const [line] = await once(fixture.stdout, "data");
-    readRoot = String(line)
-      .trim()
-      .match(/ READ_ROOT=(.+)$/)[1];
-    draft.host.port = Number(String(line).match(/ISOLATED_SSH_PORT=(\d+)/)[1]);
-    healthPort = Number(String(line).match(/HEALTH_PORT=(\d+)/)[1]);
+    const [, sshPort, httpPort, fixtureRoot] = await fixtureReady(
+      fixture, /^ISOLATED_SSH_PORT=(\d+) HEALTH_PORT=(\d+) FIXTURE_ROOT=(.+)$/,
+    );
+    fixtureReports = fixtureRoot;
+    readRoot = posixRemote ? fixtureRoot : "/reports";
+    draft.host.port = Number(sshPort);
+    healthPort = Number(httpPort);
     draft.host.user = "tester";
     draft.service.port = server.address().port;
     draft.forward.targetPort = server.address().port;
@@ -1896,9 +2028,10 @@ try {
   }
   if (catalog) {
     execFileSync("cargo",["build","--offline","--locked","--manifest-path","src-tauri/Cargo.toml","--example","terminal_fixture"]);
-    shellFixture = spawn(path.join(debug,"examples","terminal_fixture" + executable),[process.platform === "win32" ? "powershell" : "bash"],{stdio:["ignore","pipe","inherit"]});
-    const [line] = await once(shellFixture.stdout,"data");
-    shellPort = Number(String(line).match(/ISOLATED_SSH_PORT=(\d+)/)[1]);
+    const shellBinary = fixtureBinary(path.join(debug, "examples", "terminal_fixture" + executable));
+    shellFixture = spawn(shellBinary, [windows ? "powershell" : "bash"], {stdio:["ignore","pipe","inherit"]});
+    const [, port] = await fixtureReady(shellFixture, /ISOLATED_SSH_PORT=(\d+)/);
+    shellPort = Number(port);
   }
   fs.writeFileSync(empty, catalog && !observerOnly ? `Host catalog-alias\n  HostName 127.0.0.1\n  Port ${draft.host.port}\n  User tester\n` : "");
   fs.cpSync("dist", ui, { recursive: true });
@@ -1916,6 +2049,8 @@ try {
       JSON.stringify(permissions) +
       "; const layeredPermissionsQA=" +
       JSON.stringify(layeredPermissions) +
+      "; const posixRemoteQA=" +
+      JSON.stringify(posixRemote) +
       "; const endpoint=" +
       JSON.stringify(origin + token) +
       ";\n" +
@@ -1934,7 +2069,10 @@ try {
     identifier: observerOnly ? "com.oria-ssh.qa.agent-observer" : "com.oria-ssh.qa.agent",
     productName,
     mainBinaryName: "oria-ssh",
-    build: { frontendDist: ui, beforeBuildCommand: "" },
+    build: {
+      frontendDist: windows ? path.relative("src-tauri", ui).replaceAll("\\", "/") : ui,
+      beforeBuildCommand: "",
+    },
     app: { security: { csp: conf.app.security.csp + " " + origin } },
   };
   execFileSync(
@@ -1949,9 +2087,16 @@ try {
     ],
     { stdio: "inherit" },
   );
-  const bin = mac
+  const built = mac
     ? path.join(debug, `bundle/macos/${productName}.app/Contents/MacOS`)
     : debug;
+  const bin = windows ? path.join(temp, "bin") : built;
+  if (windows) {
+    fs.mkdirSync(bin);
+    for (const binary of ["oriassh.exe", "oria-ssh.exe"]) {
+      fs.copyFileSync(path.join(built, binary), path.join(bin, binary));
+    }
+  }
   cli = path.join(bin, "oriassh" + executable);
   assert.ok(fs.existsSync(cli), "CLI in bundle");
   fs.mkdirSync(shellHome);
@@ -1959,6 +2104,10 @@ try {
     ? { ...env, ZDOTDIR: shellHome, HISTFILE: path.join(shellHome, ".history") }
     : env;
   if (catalog) appEnv.HOME = shellHome;
+  if (windows && layeredPermissions) {
+    // Resolve the system PowerShell before the local ConPTY starts.
+    appEnv.ComSpec = path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  }
   if (layeredPermissions) {
     delete appEnv.ENV;
     delete appEnv.BASH_ENV;
@@ -1979,14 +2128,13 @@ try {
   if (error) throw error;
 } finally {
   clearTimeout(timer);
-  if (app && app.exitCode === null) {
-    const exited = once(app, "exit");
-    app.kill();
-    await exited;
+  await Promise.all([...waitingProcesses, interrupted].map(terminate));
+  await terminate(app);
+  if (fixtureReports && fs.existsSync(fixtureReports)) {
+    fs.writeFileSync(path.join(fixtureReports, "activity-complete"), "");
   }
-  for (const child of sftpServers) child.stdin.end("\n");
-  fixture?.kill();
-  shellFixture?.kill();
+  await Promise.all([...sftpServers, ...(fixture ? [fixture] : [])].map(stopFixture));
+  await terminate(shellFixture);
   server.close();
-  fs.rmSync(temp, { recursive: true, force: true });
+  fs.rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
 }

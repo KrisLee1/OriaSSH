@@ -1,6 +1,6 @@
 // Runs in the temporary desktop bundle with the loopback SSH fixture.
 async function runLayeredPermissions() {
-  const { port, blockedLogin, profile, downloads, localDirectory } = await report("layeredFixture");
+  const { port, blockedLogin, profile, downloads, localDirectory, localDeleteTarget } = await report("layeredFixture");
   const dev = "layered-dev";
   const prod = "layered-prod";
   const setup = "layered-setup";
@@ -237,9 +237,11 @@ async function runLayeredPermissions() {
     const trust = [...hasModal().querySelectorAll("button")].find(button => button.textContent.includes("信任"));
     trust.click();
     await report("layeredAuthenticated");
-    await report("layeredRequestDirectory");
-    await toastAction("始终允许");
-    await report("layeredDirectoryReady");
+    if (posixRemoteQA) {
+      await report("layeredRequestDirectory");
+      await toastAction("始终允许");
+      await report("layeredDirectoryReady");
+    }
     const approval = await report("layeredQuiet");
     const approvalCard = await until(() => [...document.querySelectorAll('[data-slot="toast"]')]
       .find(toast => toast.textContent.includes("fixture-once") && text("button", "本次允许", toast)), "high-risk command approval");
@@ -249,17 +251,19 @@ async function runLayeredPermissions() {
     await report("layeredQuietApproved");
     await reviewEdit("fixedCommand", { host: dev, login: login(dev), argv: ["/usr/bin/printf", "fixed"], add: true });
     await report("layeredFixed");
-    await report("layeredBuild");
-    await report("layeredPrepareDelete");
-    await toastAction("查看删除清单");
-    const deletion = await until(() => hasModal()?.textContent.includes("remove-1.txt") && hasModal(), "batch delete manifest");
-    if (!deletion.textContent.includes("remove-2.txt")) throw Error("Expected both batch targets in the same approval");
-    await clickText("button", "删除这 2 项", deletion);
-    await report("layeredDeleteApproved");
+    if (posixRemoteQA) {
+      await report("layeredBuild");
+      await report("layeredPrepareDelete");
+      await toastAction("查看删除清单");
+      const deletion = await until(() => hasModal()?.textContent.includes("remove-1.txt") && hasModal(), "batch delete manifest");
+      if (!deletion.textContent.includes("remove-2.txt")) throw Error("Expected both batch targets in the same approval");
+      await clickText("button", "删除这 2 项", deletion);
+      await report("layeredDeleteApproved");
+    }
 
     await settings();
     await clickText("[data-agent-id] button", profile);
-    const editor = await panel();
+    let editor = await panel();
     if (text("button", "配置完全托管", editor)) throw Error("Duplicate delegation shortcut is still visible");
     await clickText('[role="tab"]', "项目授权目录", editor);
     const directories = await until(() => visiblePanel(editor, "项目授权目录"), "project authorization directories");
@@ -302,7 +306,7 @@ async function runLayeredPermissions() {
       const review = dialogButton("删除这 2 项");
       return review?.textContent.includes("renamed.txt") && review;
     }, "local batch delete manifest");
-    if (!localDelete.textContent.includes(localDirectory + "/empty")) {
+    if (!localDelete.textContent.includes(localDeleteTarget)) {
       throw Error("The local deletion confirmation must cover both targets");
     }
     await clickText("button", "删除这 2 项", localDelete);
@@ -312,11 +316,71 @@ async function runLayeredPermissions() {
       item.summary?.runtime?.resource?.localTarget), "local command approval");
     await toastAction("本次允许");
     await report("layeredLocalExecApproved");
+    if (!posixRemoteQA) await closeModal();
     await report("layeredLocalTerminalOpen");
+    if (!posixRemoteQA) {
+      const { command } = await report("layeredLocalTerminalStageManual");
+      const draft = await until(() => {
+        const input = document.querySelector(".shell-sticky [data-agent-draft]");
+        return input?.value === command && input.getBoundingClientRect().width > 0 && input;
+      }, "Windows PowerShell draft for manual submission");
+      draft.focus();
+      draft.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await until(() => {
+        const blocks = [...document.querySelectorAll(".shell-block")]
+          .filter(block => block.querySelector(".shell-command")?.textContent === "> " + command);
+        return blocks.length === 1 && blocks[0].querySelector(".shell-output-text")?.textContent === "OriaSSH terminal OK";
+      }, "Windows PowerShell output after submitting the draft with Enter");
+    }
     await report("layeredLocalTerminalStage");
+    if (!posixRemoteQA) {
+      try {
+        await until(() => {
+          const draft = document.querySelector(".shell-sticky [data-agent-draft]");
+          return draft?.value.includes("LOCAL-READY") && draft.getBoundingClientRect().width > 0;
+        }, "Windows PowerShell draft next to the prompt");
+      } catch (error) {
+        const draft = document.querySelector("[data-agent-draft]");
+        const panel = draft?.closest(".shell-transcript");
+        throw Error(error.message + JSON.stringify({
+          hasDraft: !!draft,
+          inline: !!draft?.closest(".shell-sticky"),
+          integrated: panel?.classList.contains("integrated"),
+          fullScreen: panel?.hasAttribute("data-fullscreen"),
+          width: draft?.getBoundingClientRect().width,
+        }));
+      }
+    }
     await toastAction("本次允许");
     await report("layeredLocalTerminalExecuted");
-    await choose(localSettings, "访问此电脑", "禁止");
+    if (!posixRemoteQA) {
+      await until(() => {
+        const output = [...document.querySelectorAll(".shell-block .shell-output-text")]
+          .find(block => block.textContent.includes("C007-LOCAL-READY"));
+        return output && !output.textContent.includes("Write-Output");
+      }, "Windows PowerShell result without a repeated command echo");
+      await report("layeredLocalPasteInput");
+      await toastAction("本次允许");
+      await report("layeredLocalPasteTurn");
+      const rawInput = await until(() => {
+        const rows = document.querySelector(".xterm-rows");
+        const input = rows?.closest(".xterm")?.querySelector("textarea");
+        return rows?.textContent.includes("C007-PASTE-PROMPT") && !input?.readOnly && input;
+      }, "PowerShell prompt with desktop input ownership");
+      rawInput.focus();
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", "terminal-paste");
+      rawInput.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+      await report("layeredLocalPastePending");
+      rawInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true, cancelable: true }));
+      await report("layeredLocalPasteComplete");
+      await settings();
+      await clickText("[data-agent-id] button", profile);
+      editor = await panel();
+      await clickText('[role="tab"]', "此电脑", editor);
+    }
+    const revokeSettings = await until(() => visiblePanel(editor, "此电脑"), "local operation settings for revocation");
+    await choose(revokeSettings, "访问此电脑", "禁止");
     await until(async () => (await find()).localAccess === "deny", "local access revoked from settings");
     await report("layeredLocalRevoked");
     await clickText('[role="tab"]', "SSH 操作权限", editor);
@@ -407,7 +471,8 @@ async function runLayeredPermissions() {
       const policy = await find();
       const account = policy.accountPolicies[dev]?.accounts.find(item => item.id === login(dev));
       return !policy.hostPresets[dev] && !account?.modes.terminalopen
-        && policy.accountPolicies[dev]?.defaultLogin === login(dev) && account.directories.length > 0;
+        && policy.accountPolicies[dev]?.defaultLogin === login(dev)
+        && (!posixRemoteQA || account.directories.length > 0);
     }, "restore removes operation overrides and preserves the account and directory");
     await closeModal();
     await saveHost(setup, [{ id: blockedLogin, label: "Other account", user: "unused", authMethod: "password" }]);

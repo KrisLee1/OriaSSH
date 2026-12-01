@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type { Terminal } from "@xterm/xterm";
+import { nativePromptOrigin } from "./visible-prompt-line";
 
 type ObservedCommand = {
   session: string;
@@ -29,11 +30,11 @@ export function showObservedCommand(item: ObservedCommand) {
 // must never be interpreted as commands.
 export function submittedPromptLine(term: Terminal, symbol: string) {
   const buffer = term.buffer.active;
-  if (buffer.type !== "normal" || buffer.baseY !== 0 || buffer.cursorY < 1)
-    return;
+  const origin = nativePromptOrigin(term, symbol);
+  if (origin === null || buffer.cursorY < 1) return;
   let command = "";
   for (let y = 0; y < buffer.cursorY; y++) {
-    const row = buffer.getLine(y);
+    const row = buffer.getLine(origin + y);
     if (!row || (y > 0 && !row.isWrapped)) return;
     if (y === 0 && row.translateToString(false, 0, 2) !== symbol + " ") return;
     for (let x = 0; x < row.length; x++)

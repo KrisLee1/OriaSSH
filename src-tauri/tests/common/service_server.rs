@@ -306,6 +306,7 @@ impl server::Handler for Fixture {
             b"fixture-stop" => "rm -f started; printf 'stopped\\n'".into(),
             b"vncserver -list" | b"'tigervncserver' '-list'" => "cat vnc-session-list".into(),
             b"'uname' '-s'" | b"'/usr/bin/uname' '-s'" => "uname -s".into(),
+            b"'/usr/bin/printf' 'fixed'" => "printf 'fixed'".into(),
             b"fixture-status" => {
                 "if test -f started; then printf 'running\\n'; else printf 'stopped\\n'; exit 3; fi"
                     .into()
@@ -351,9 +352,11 @@ impl server::Handler for Fixture {
                 }
                 p
             };
-            if input.is_some() {
-                process.stdin(std::process::Stdio::piped());
-            }
+            process.stdin(if input.is_some() {
+                std::process::Stdio::piped()
+            } else {
+                std::process::Stdio::null()
+            });
             let mut child = process
                 .kill_on_drop(true)
                 .stdout(std::process::Stdio::piped())

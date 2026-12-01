@@ -35,6 +35,26 @@ describe("read-only smart terminal input", () => {
     }
   });
 
+  it("keeps a PowerShell input line inline after ConPTY scrolls blank rows", async () => {
+    await write(" \r\n> \r\n" + "\r\n".repeat(5) + "\x1b[H> ");
+    expect(term.buffer.active.baseY).toBe(3);
+    expect(visiblePromptLine(term, ">")).toBe("");
+
+    const lines: (string | undefined)[] = [];
+    const feed = term.onLineFeed(() => lines.push(submittedPromptLine(term, ">")));
+    try {
+      await write("Write-Output ready\r\n");
+      expect(lines).toEqual(["Write-Output ready"]);
+    } finally {
+      feed.dispose();
+    }
+  });
+
+  it("keeps the raw screen if the PowerShell buffer has real scrollback", async () => {
+    await write("previous output" + "\r\n".repeat(7) + "\x1b[H> ");
+    expect(visiblePromptLine(term, ">")).toBeNull();
+  });
+
   it("leaves passwords, concealed cells, foreground output and alternate screens to xterm", async () => {
     for (const screen of [
       "[sudo] password for tester: ",

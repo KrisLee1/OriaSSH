@@ -368,12 +368,43 @@ try {
   await until(() => exists(confirm), "foreground close confirmation");
   await key("Escape", 27);
   await until(async () => !(await exists(confirm)), "cancel close");
-  await evaluate(`const rawInput = document.querySelector('.xterm-helper-textarea'); rawInput.focus();
-    const data = new DataTransfer(); data.setData("text/plain","interactive-ok");
-    rawInput.dispatchEvent(new ClipboardEvent("paste",{bubbles:true,clipboardData:data}));`);
+  const rawInput = ".xterm-helper-textarea";
+  const clipboardEvent = (selector, text) => evaluate(`(() => {
+    const target = ${q(selector)};
+    target.focus();
+    const data = new DataTransfer();
+    data.setData("text/plain", ${JSON.stringify(text)});
+    target.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }));
+  })()`);
+  const pasteShortcut = (shiftKey) => evaluate(`(() => {
+    const input = ${q(rawInput)};
+    input.focus();
+    return input.dispatchEvent(new KeyboardEvent("keydown", {
+      key: ${shiftKey ? '"V"' : '"v"'}, code: "KeyV", keyCode: 86, ctrlKey: true,
+      shiftKey: ${shiftKey}, bubbles: true, cancelable: true,
+    }));
+  })()`);
+  assert.equal(await pasteShortcut(false), true, "Ctrl+V must allow the Windows native paste event");
+  await clipboardEvent(rawInput, "interactive-");
+  await until(async () => (await screen()).includes("interactive-"), "native paste in foreground input");
+  const review = '[role="dialog"][data-open] pre';
+  await clipboardEvent(rawInput, "do-not-send\nstill-not-sent");
+  await until(() => exists(review), "multiline native paste review");
+  await key("Escape", 27);
+  await until(async () => !(await exists(review)), "cancel multiline paste");
+  assert.ok(!(await screen()).includes("do-not-send"));
+  // Exercise permission denial without reading or changing the system clipboard.
+  await evaluate(`Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+    readText: async () => { throw new DOMException("Denied", "NotAllowedError"); },
+  } });`);
+  await pasteShortcut(true);
+  const manualPaste = '[role="dialog"][data-open] textarea';
+  await until(() => evaluate(q(manualPaste) + " === document.activeElement"), "focused manual paste fallback");
+  await clipboardEvent(manualPaste, "ok");
+  await evaluate("delete navigator.clipboard");
   await until(
     async () => (await screen()).includes("interactive-ok"),
-    "foreground echo",
+    "foreground echo after closing the manual paste field",
   );
   await command("Input.dispatchKeyEvent", {
     type: "keyDown",
