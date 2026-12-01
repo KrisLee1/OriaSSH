@@ -17,6 +17,12 @@
 
 ## Funktionen
 
+### OriaSSH mit einem lokalen Agenten bedienen
+
+Bitten Sie einen lokalen Agenten wie Codex, einen Webdienst auf Ihrem Entwicklungsserver zu öffnen oder einen Terminalfehler zu erklären. Mit `oriassh` kann er im Rahmen seiner Berechtigungen Weiterleitungen einrichten, Dienste verwalten und Designs anpassen. Auf dem Zielrechner ist kein Agent erforderlich.
+
+Nach der Installation zeigt `oriassh help` die verfügbaren Befehle. [Agent-CLI-Anleitung (Chinesisch)](../USAGE.md#使用本机-agent-cli)
+
 ### 🔗 SSH-Tunnel im Überblick
 
 - Die Verbindungskarte zeigt, wie lokale Ports und SSH-Hosts verbunden sind. Starten oder stoppen Sie Regeln einzeln oder gemeinsam und verfolgen Sie Status, aktive Verbindungen und Datenverkehr.
@@ -45,18 +51,18 @@
 
 ## Herunterladen und installieren
 
-OriaSSH hieß früher OriaTunnel. In v0.5.0 können Sie unter **Über** nach Updates suchen.
+Die Links zu den Installationspaketen für 2.0.0 werden mit der Veröffentlichung verfügbar. Bereits veröffentlichte Pakete finden Sie unter [Aktuelle öffentliche Version](https://github.com/KrisLee1/OriaSSH/releases/latest).
 
-| Plattform | Installationspaket v1.0.0 | Installation |
+| Plattform | Installationspaket v2.0.0 | Installation |
 | --- | --- | --- |
-| macOS | [Apple Silicon](https://github.com/KrisLee1/OriaSSH/releases/download/v1.0.0/OriaSSH_1.0.0_aarch64.dmg) · [Intel](https://github.com/KrisLee1/OriaSSH/releases/download/v1.0.0/OriaSSH_1.0.0_x64.dmg) | Öffnen Sie das Image und ziehen Sie OriaSSH in den Ordner „Programme“. |
-| Windows | [x64](https://github.com/KrisLee1/OriaSSH/releases/download/v1.0.0/OriaSSH_1.0.0_x64-setup.exe) · [ARM64](https://github.com/KrisLee1/OriaSSH/releases/download/v1.0.0/OriaSSH_1.0.0_arm64-setup.exe) | Führen Sie das Installationsprogramm aus und folgen Sie dem Assistenten. |
+| macOS | [Apple Silicon](https://github.com/KrisLee1/OriaSSH/releases/download/v2.0.0/OriaSSH_2.0.0_aarch64.dmg) · [Intel](https://github.com/KrisLee1/OriaSSH/releases/download/v2.0.0/OriaSSH_2.0.0_x64.dmg) | Öffnen Sie das Image und ziehen Sie OriaSSH in den Ordner „Programme“. |
+| Windows | [x64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.0.0/OriaSSH_2.0.0_x64-setup.exe) · [ARM64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.0.0/OriaSSH_2.0.0_arm64-setup.exe) | Führen Sie das Installationsprogramm aus und folgen Sie dem Assistenten. |
 
 ### Versionsverlauf
 
-**v1.0.0** zeigt Hosts, Dienste und Weiterleitungen in einer Verbindungsübersicht. Auf der Hostkarte können Sie SSH-Konten wechseln, den Dienststatus prüfen und Hostprotokolle öffnen. Ausgewählte Arbeitsbereichseinstellungen lassen sich teilen.
+**v2.0.0** führt die Agent CLI, gemeinsame Terminals und Berechtigungen für Projektverzeichnisse ein. Lokale Agenten können per SSH Fehler beheben, Projekte bauen und Dienste bereitstellen. Das VNC-Fenster unterstützt mehrere Tabs.
 
-[Versionshinweise (Chinesisch)](../releases/v1.0.0.md) · [Alle Versionen](https://github.com/KrisLee1/OriaSSH/releases)
+[Versionshinweise (Chinesisch)](../releases/v2.0.0.md) · [Alle Versionen](https://github.com/KrisLee1/OriaSSH/releases)
 
 ## Schnellstart
 

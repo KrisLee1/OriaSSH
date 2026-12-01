@@ -2,7 +2,7 @@
 
 OriaSSH 通过可视化界面管理 SSH 隧道和远程服务，让你无需记忆复杂的转发命令，也能使用内网中的数据库、网页后台和开发环境。保存主机与转发后，日常通过界面连接、打开服务和查看状态；需要服务操作时，可使用配置好的命令按钮。
 
-本指南面向首次配置和日常使用。你可以自己填写连接信息，也可以导入管理员或同事准备好的配置。下载安装说明见 [README](../README.md#下载与安装)；从源码运行或继续开发见[开发指南](DEVELOPMENT.md)。本指南对应 OriaSSH 1.0.0。
+本指南面向首次配置和日常使用。你可以自己添加主机、导入已有配置，也可以让本机 Agent 配置转发或解释终端报错。首次使用 Agent 时，直接从[本机 Agent CLI](#使用本机-agent-cli)开始。下载安装说明见 [README](../README.md#下载与安装)；从源码运行或继续开发见[开发指南](DEVELOPMENT.md)。本指南对应 [OriaSSH 2.0.0](releases/v2.0.0.md)。
 
 项目介绍：[简体中文](../README.md) · [繁體中文](readme/README.zh-TW.md) · [English](readme/README.en.md) · [日本語](readme/README.ja.md) · [한국어](readme/README.ko.md) · [Deutsch](readme/README.de.md) · [Français](readme/README.fr.md) · [Русский](readme/README.ru.md)
 
@@ -13,7 +13,7 @@ OriaSSH 通过可视化界面管理 SSH 隧道和远程服务，让你无需记�
 - [第一次连接远程服务](#第一次连接远程服务)
 - [使用现成配置](#使用现成配置)
 - [日常使用](#日常使用)
-- [Agent CLI 能力清单（开发版）](#agent-cli-能力清单)
+- [使用本机 Agent CLI](#使用本机-agent-cli) · [能力清单](#agent-cli-能力清单)
 - [选择 L、R 还是 D](#选择-lr-还是-d)
 - [添加和管理 SSH 主机](#添加和管理-ssh-主机)
 - [创建和管理转发](#创建和管理转发)
@@ -106,9 +106,9 @@ OriaSSH 通过可视化界面管理 SSH 隧道和远程服务，让你无需记�
 
 服务操作需要先配置并关联模板，检查需要先配置探针。**转发的「停止」用于断开隧道，服务的「停止」用于操作远端程序，两者分别控制。** 完全退出应用会清理所有 SSH 会话；通过专用终端运行的前台程序还需注意[终端关闭行为](#本地与-ssh-交互终端)。
 
-## 使用本机 Agent CLI（开发版）
+## 使用本机 Agent CLI
 
-安装后可以直接告诉本机 Agent「用 OriaSSH 列出主机」或「用 OriaSSH 为开发机添加一个转发」。Windows 安装程序自动注册用户 PATH，macOS 的 PKG 同时安装应用和终端命令。打开新终端或重新打开 Agent 即可输入 `oriassh`。用 DMG 将应用拖入「应用程序」后，OriaSSH 首次启用 CLI 时也会尝试注册命令；若系统目录需要管理员权限，在「设置 → Agent 访问」点击「启用终端命令」，完成系统授权即可。
+安装后可以直接告诉本机 Agent「用 OriaSSH 列出主机」或「用 OriaSSH 为开发机添加一个转发」。Windows 安装程序自动注册用户 PATH，macOS 若选用发布页提供的 PKG，会同时安装应用和终端命令。打开新终端或重新打开 Agent 即可输入 `oriassh`。用 DMG 将应用拖入「应用程序」后，OriaSSH 首次启用 CLI 时也会尝试注册命令；若系统目录需要管理员权限，在「设置 → Agent 访问」点击「启用终端命令」，完成系统授权即可。
 
 ```sh
 oriassh help
@@ -205,7 +205,7 @@ oriassh --agent Codex exec local --cwd $project -- "$env:SystemRoot\System32\who
 
 ### Agent CLI 能力清单
 
-下表是开发版 CLI 提供的操作。要看一个具名 Agent 实际可用的范围，使用同一名称执行 `oriassh --agent Codex capabilities` 和 `oriassh --agent Codex host list`。前者显示 Agent 的软件配置及 SSH 策略，后者列出该 Agent 可见的主机。需要核准的操作会返回操作 ID。
+下表列出 OriaSSH 2.0 的 CLI 操作。要看一个具名 Agent 实际可用的范围，使用同一名称执行 `oriassh --agent Codex capabilities` 和 `oriassh --agent Codex host list`。前者显示 Agent 的软件配置及 SSH 策略，后者列出该 Agent 可见的主机。需要核准的操作会返回操作 ID。
 
 | 能力 | Agent 可以做什么 | 限制或桌面专属操作 |
 | --- | --- | --- |

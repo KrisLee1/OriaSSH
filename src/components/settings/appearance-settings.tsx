@@ -133,7 +133,7 @@ export function AppearanceSettings() {
         </ItemContent>
         <ItemActions className="ml-auto shrink-0 gap-1.5">
           <ExternalLink
-            href="https://theme.oria.org.cn/zh/editor"
+            href="https://oriamade.com/zh-CN/oria-theme/editor"
             className={buttonVariants({ variant: "outline", size: "sm" })}
           >
             <ExternalLinkIcon aria-hidden="true" />

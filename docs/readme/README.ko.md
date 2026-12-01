@@ -17,6 +17,12 @@
 
 ## 주요 기능
 
+### 로컬 에이전트로 OriaSSH 사용하기
+
+Codex 같은 로컬 에이전트에 개발 서버의 웹 서비스를 열거나 터미널 오류를 설명해 달라고 요청하세요. 에이전트는 `oriassh`로 허용된 범위에서 포트 포워딩을 설정하고 서비스를 관리하며 테마를 만들 수 있습니다. 원격 호스트에는 에이전트를 설치할 필요가 없습니다.
+
+설치 후 `oriassh help`로 명령을 확인하세요. [Agent CLI 가이드(중국어 간체)](../USAGE.md#使用本机-agent-cli)
+
 ### 🔗 연결 지도로 관리하는 SSH 터널
 
 - 연결 지도에서 로컬 포트와 SSH 호스트의 연결 관계를 확인하세요. 규칙을 개별 또는 일괄로 시작하거나 중지하고 연결 상태, 활성 연결 수와 트래픽을 확인할 수 있습니다.
@@ -45,18 +51,18 @@
 
 ## 다운로드 및 설치
 
-OriaSSH의 이전 이름은 OriaTunnel입니다. v0.5.0에서는 앱 정보에서 업데이트를 확인할 수 있습니다.
+아래 2.0.0 설치 파일은 출시 후 다운로드할 수 있습니다. 지금 설치하려면 [최신 공개 버전](https://github.com/KrisLee1/OriaSSH/releases/latest)을 확인하세요.
 
-| 플랫폼 | 설치 파일 v1.0.0 | 설치 방법 |
+| 플랫폼 | 설치 파일 v2.0.0 | 설치 방법 |
 | --- | --- | --- |
-| macOS | [Apple Silicon](https://github.com/KrisLee1/OriaSSH/releases/download/v1.0.0/OriaSSH_1.0.0_aarch64.dmg) · [Intel](https://github.com/KrisLee1/OriaSSH/releases/download/v1.0.0/OriaSSH_1.0.0_x64.dmg) | 디스크 이미지를 열고 OriaSSH을 응용 프로그램 폴더로 드래그하세요. |
-| Windows | [x64](https://github.com/KrisLee1/OriaSSH/releases/download/v1.0.0/OriaSSH_1.0.0_x64-setup.exe) · [ARM64](https://github.com/KrisLee1/OriaSSH/releases/download/v1.0.0/OriaSSH_1.0.0_arm64-setup.exe) | 설치 프로그램을 실행하고 안내를 따르세요. |
+| macOS | [Apple Silicon](https://github.com/KrisLee1/OriaSSH/releases/download/v2.0.0/OriaSSH_2.0.0_aarch64.dmg) · [Intel](https://github.com/KrisLee1/OriaSSH/releases/download/v2.0.0/OriaSSH_2.0.0_x64.dmg) | 디스크 이미지를 열고 OriaSSH을 응용 프로그램 폴더로 드래그하세요. |
+| Windows | [x64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.0.0/OriaSSH_2.0.0_x64-setup.exe) · [ARM64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.0.0/OriaSSH_2.0.0_arm64-setup.exe) | 설치 프로그램을 실행하고 안내를 따르세요. |
 
 ### 버전 기록
 
-**v1.0.0**에서는 연결 맵에서 호스트, 서비스, 포워딩을 함께 관리합니다. 호스트 카드에서 SSH 계정을 전환하고 서비스 상태와 호스트 로그를 확인할 수 있습니다. 공유할 작업 공간 설정도 개별적으로 선택할 수 있습니다.
+**v2.0.0**에서는 Agent CLI, 터미널 공유, 프로젝트 디렉터리별 권한 설정을 지원합니다. 로컬 에이전트로 SSH를 통해 문제를 진단하고 프로젝트를 빌드하거나 배포할 수 있습니다. VNC 창에서 여러 탭을 사용할 수 있습니다.
 
-[릴리스 노트(중국어 간체)](../releases/v1.0.0.md) · [전체 버전](https://github.com/KrisLee1/OriaSSH/releases)
+[릴리스 노트(중국어 간체)](../releases/v2.0.0.md) · [전체 버전](https://github.com/KrisLee1/OriaSSH/releases)
 
 ## 빠른 시작
 

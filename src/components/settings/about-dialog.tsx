@@ -168,7 +168,7 @@ export function AboutDialog({
       </div>
       <div className="flex flex-wrap gap-2">
         <ExternalLink
-          href="https://www.oriamade.com/oria-tunnel"
+          href="https://oriamade.com/zh-CN/oria-ssh"
           className={buttonVariants({ variant: "outline", size: "sm" })}
         >
           <span

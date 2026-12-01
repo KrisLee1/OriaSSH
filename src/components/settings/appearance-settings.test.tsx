@@ -38,7 +38,7 @@ describe("migrated appearance settings", () => {
     );
     expect(html).toContain("简体中文");
     expect(html).toContain("Default");
-    expect(html).toContain('href="https://theme.oria.org.cn/zh/editor"');
+    expect(html).toContain('href="https://oriamade.com/zh-CN/oria-theme/editor"');
     expect(html).toContain(i18n.t("theme.import.add"));
     expect(html).toContain(i18n.t("theme.custom.empty"));
     expect(html).toContain('class="aide-theme-palette"');
@@ -93,7 +93,7 @@ describe("migrated appearance settings", () => {
 
   it("dispatches desktop editor clicks to the native opener and honors canceled clicks", () => {
     vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
-    const href = "https://theme.oria.org.cn/zh/editor";
+    const href = "https://oriamade.com/zh-CN/oria-theme/editor";
     const event = {
       defaultPrevented: false,
       preventDefault: vi.fn(),

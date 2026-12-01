@@ -17,6 +17,12 @@
 
 ## 功能特色
 
+### 用本機 Agent 操作 OriaSSH
+
+告訴 Codex 等本機 Agent「幫我開啟開發機上的網頁服務」或「解釋剛才的終端機錯誤」。它可以透過 `oriassh` 在授權範圍內設定轉發、管理遠端服務及自訂佈景主題。遠端主機無需安裝 Agent。
+
+安裝後執行 `oriassh help` 查看指令。 [本機 Agent 使用指南（簡體中文）](../USAGE.md#使用本机-agent-cli)
+
 ### 🔗 視覺化通道管理
 
 - 在連線圖上查看本機、SSH 主機與轉送連接埠的關係。規則可個別或批次啟停，並可即時查看連線狀態、使用中的連線數與流量。
@@ -45,18 +51,18 @@
 
 ## 下載與安裝
 
-OriaSSH 原名 OriaTunnel。使用 v0.5.0 的使用者可在「關於」中檢查更新。
+下表列出 2.0.0 的安裝檔，連結將於發布後生效。目前可從[最新公開版本](https://github.com/KrisLee1/OriaSSH/releases/latest)下載。
 
-| 平台 | 安裝檔 v1.0.0 | 安裝方式 |
+| 平台 | 安裝檔 v2.0.0 | 安裝方式 |
 | --- | --- | --- |
-| macOS | [Apple Silicon](https://github.com/KrisLee1/OriaSSH/releases/download/v1.0.0/OriaSSH_1.0.0_aarch64.dmg) · [Intel](https://github.com/KrisLee1/OriaSSH/releases/download/v1.0.0/OriaSSH_1.0.0_x64.dmg) | 開啟磁碟映像檔，將 OriaSSH 拖入「應用程式」。 |
-| Windows | [x64](https://github.com/KrisLee1/OriaSSH/releases/download/v1.0.0/OriaSSH_1.0.0_x64-setup.exe) · [ARM64](https://github.com/KrisLee1/OriaSSH/releases/download/v1.0.0/OriaSSH_1.0.0_arm64-setup.exe) | 執行安裝程式，依畫面提示完成安裝。 |
+| macOS | [Apple Silicon](https://github.com/KrisLee1/OriaSSH/releases/download/v2.0.0/OriaSSH_2.0.0_aarch64.dmg) · [Intel](https://github.com/KrisLee1/OriaSSH/releases/download/v2.0.0/OriaSSH_2.0.0_x64.dmg) | 開啟磁碟映像檔，將 OriaSSH 拖入「應用程式」。 |
+| Windows | [x64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.0.0/OriaSSH_2.0.0_x64-setup.exe) · [ARM64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.0.0/OriaSSH_2.0.0_arm64-setup.exe) | 執行安裝程式，依畫面提示完成安裝。 |
 
 ### 版本記錄
 
-**v1.0.0** 將主機、服務與轉送集中在連線圖。可在主機卡切換 SSH 帳號、查看服務狀態與主機記錄，也能選擇要分享的工作區設定。
+**v2.0.0** 新增 Agent CLI、共用終端機及專案目錄授權。本機 Agent 可以透過 SSH 排解問題、建置與部署，VNC 視窗也支援多個分頁。
 
-[本版更新說明（簡體中文）](../releases/v1.0.0.md) · [所有版本](https://github.com/KrisLee1/OriaSSH/releases)
+[本版更新說明（簡體中文）](../releases/v2.0.0.md) · [所有版本](https://github.com/KrisLee1/OriaSSH/releases)
 
 ## 快速上手
 

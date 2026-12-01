@@ -86,8 +86,8 @@ mod tests {
     #[test]
     fn external_links_allow_web_urls_only() {
         assert_eq!(
-            validated_external_url("https://theme.oria.org.cn/zh/editor").unwrap(),
-            "https://theme.oria.org.cn/zh/editor"
+            validated_external_url("https://oriamade.com/zh-CN/oria-theme/editor").unwrap(),
+            "https://oriamade.com/zh-CN/oria-theme/editor"
         );
         for url in [
             "javascript:alert(1)",

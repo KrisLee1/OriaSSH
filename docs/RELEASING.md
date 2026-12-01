@@ -36,7 +36,7 @@ v1.0.0 的四个平台在 GitHub 托管运行器中安装经过 SHA-256 核对�
 
 ## 版本准备与本地预检
 
-1.0.0 的更新正文位于 [v1.0.0.md](releases/v1.0.0.md)。先同步四个应用版本文件，再运行下面的本地检查；`tools/update-verifier` 是独立验证工具，不随应用升版。签名测试中的历史版本与公开签名夹具保持绑定，不应批量替换为当前版本。
+2.0.0 的更新正文位于 [v2.0.0.md](releases/v2.0.0.md)。先同步四个应用版本文件，再运行下面的本地检查；`tools/update-verifier` 是独立验证工具，不随应用升版。签名测试中的历史版本与公开签名夹具保持绑定，不应批量替换为当前版本。
 
 ```sh
 pnpm test
@@ -45,12 +45,14 @@ node --test scripts/check-update-secrets.node-test.mjs scripts/release/release.n
 node scripts/release/config.mjs
 cargo test --locked --manifest-path tools/update-verifier/Cargo.toml
 cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- --skip credentials::tests::
-cargo test --locked --manifest-path src-tauri/Cargo.toml --test local_forward --test commands_exec --test terminal_pty --test supervision --test service_controller
+cargo test --locked --manifest-path src-tauri/Cargo.toml --bin oriassh --test cli_help --test local_forward --test commands_exec --test terminal_pty --test supervision --test service_controller
 cargo fmt --manifest-path src-tauri/Cargo.toml --all --check
 cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 ```
 
 本地 Mac 检查只能证明对应本机范围，四个发布目标仍须通过工作流。实际打标签和构建草稿前，核对工作区已按授权提交、源码版本与标签一致，并将该源提交用于全部产物；未提交改动不能归属于已有 HEAD 的发布收据。仅更新版本号和文档不会触发发布。发布候选的 README 可提前同步新版本下载入口；在对应版本公开前，新入口暂不可用。
+
+2.0.0 的升级验收从已发布的 v1.0.0 开始。在隔离安装中保留已有工作区和设置，使用候选包升级并重启，核对主机、服务与转发可见。打开新终端执行 `oriassh --version`（预期 `oriassh 2.0.0`）及 `oriassh help`，用回环 SSH 主机验证首次授权、终端接管和文件传输。Windows 同时检查 CLI 的 PATH；macOS 按 DMG 或 PKG 的实际安装方式检查命令入口。[安装说明](USAGE.md#使用本机-agent-cli)
 
 ## 工作流
 
@@ -92,8 +94,8 @@ macOS 工作流创建临时钥匙串和 notarytool 配置，结束后删除证�
 
 ```sh
 # 先完成各版本文件更新并提交；示例标签须替换为实际源码版本。
-git tag v1.0.0
-git push origin v1.0.0
+git tag v2.0.0
+git push origin v2.0.0
 ```
 
 不要移动已有正式版本标签，也不要覆盖已公开的同版本资产。失败的同源提交草稿允许重新构建并替换资产。修复代码后重建尚未公开的草稿时，在手动 `draft` 模式填写 `replaceDraftCommit` 为草稿原来的完整 40 位 SHA；元数据必须匹配，且新提交须为原提交的后继。已有版本标签仍须指向当前源码，不移动标签。四平台新产物全部通过验证后才替换草稿资产；已公开版本只能通过更高版本修复。构建与正式发布共用并发锁，避免汇总时发布不完整草稿。
@@ -110,6 +112,8 @@ git push origin v1.0.0
 | Windows ARM64 | `OriaSSH_X.Y.Z_arm64-setup.exe` | 同一 NSIS 安装器及 `.sig` | `windows-aarch64-nsis` |
 | macOS Apple Silicon | `OriaSSH_X.Y.Z_aarch64.dmg` 及同名 DMG ZIP | `OriaSSH_X.Y.Z_aarch64.app.tar.gz` 及 `.sig` | `darwin-aarch64` |
 | macOS Intel | `OriaSSH_X.Y.Z_x64.dmg` 及同名 DMG ZIP | `OriaSSH_X.Y.Z_x86_64.app.tar.gz` 及 `.sig` | `darwin-x86_64` |
+
+配置仓库变量 `ORIASSH_INSTALLER_IDENTITY` 并在签名钥匙串中安装匹配的 Developer ID Installer 身份后，macOS 签名任务还会生成同架构的 PKG，同时安装桌面应用和 CLI。收集产物时会核对 PKG 的签名评估和公证票据。
 
 macOS 沿用 `scripts/package-mac.sh --signed --target ...`：App 签名、公证及装订后放进 DMG；保留卷/Finder 文件图标后，对最终 DMG 签名、公证、装订并生成 DMG ZIP。Apple 票据服务网络错误（stapler 退出码 68）最多重试三次，其他失败立即停止，最终仍须装订及验证成功。更新 TAR 从最终带票据的 App 生成，禁用 AppleDouble 旁车文件，并重新解包核对单一 App 根目录、签名和装订票据；架构名称在签名前确定；DMG ZIP 不是应用内更新包。
 

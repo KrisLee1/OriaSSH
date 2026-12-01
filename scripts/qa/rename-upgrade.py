@@ -1,15 +1,21 @@
-"""Exercise the real 0.5.0 -> 1.0.0 packages on a fresh hosted release runner."""
+"""Exercise released installers and candidate upgrades on a fresh hosted runner."""
 import hashlib
 import json
 import os
 import plistlib
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
 
-BASE = "https://github.com/KrisLee1/OriaSSH/releases/download/v0.5.0/"
+DIGESTS_V1 = {
+    "x64-setup.exe": "04e7a8b365e6028bf66878040d0e722f25f41cbf57fd2fa49add665817a27e4d",
+    "arm64-setup.exe": "e8d9ac65b297d7e600366ddda766b16d0b953d943e5b6f1b5a4eb57a9a443991",
+    "aarch64.dmg": "62772d9070eb91dffe8b906a9e649c66895d4e98f12a77f8b1dfee5c4fefde3b",
+    "x64.dmg": "313a467dc32503534b07c21c75954ef06c56251195a7a06a1c787103ef61a457",
+}
 DIGESTS = {
     "x64-setup.exe": "dc30d980bf334daf34fa09921417d9f905dc4caa35099ff14f97ad1160ea3d95",
     "arm64-setup.exe": "0a39b1c807885a0ea54de683706ff5d29bf631d056c5d472b8892e5574ec223e",
@@ -22,11 +28,14 @@ def run(*args, env=None):
     subprocess.run(args, check=True, timeout=180, env=env)
 
 
-def previous(temp, suffix):
-    file = temp / ("OriaTunnel_0.5.0_" + suffix)
+def previous(temp, suffix, version):
+    name, baseline, digests = ("OriaTunnel", "0.5.0", DIGESTS) if version == "1.0.0" else (
+        "OriaSSH", "1.0.0", DIGESTS_V1)
+    file = temp / f"{name}_{baseline}_{suffix}"
+    url = f"https://github.com/KrisLee1/OriaSSH/releases/download/v{baseline}/{file.name}"
     run("curl.exe" if os.name == "nt" else "curl", "--fail", "--location", "--retry", "3",
-        "--output", str(file), BASE + file.name)
-    if hashlib.sha256(file.read_bytes()).hexdigest() != DIGESTS[suffix]:
+        "--output", str(file), url)
+    if hashlib.sha256(file.read_bytes()).hexdigest() != digests[suffix]:
         raise ValueError("Previous installer digest mismatch")
     return file
 
@@ -55,22 +64,33 @@ def launch(exe, profile):
     print("Started", exe.name, "using the original workspace", flush=True)
 
 
-def windows(temp, assets, arch, profile):
+def verify_cli(cli, version):
+    env = {**os.environ, "ORIASSH_AGENT_NAME": ""}
+    output = subprocess.check_output([str(cli), "--version"], text=True, timeout=30, env=env)
+    assert output.strip() == f"oriassh {version}", output
+    help_text = subprocess.check_output([str(cli), "help"], text=True, timeout=30, env=env)
+    assert "terminal" in help_text and "theme" in help_text
+    print(f"Verified CLI {version} and offline help", flush=True)
+
+
+def windows(temp, assets, arch, profile, version):
     import winreg
     suffix = arch + "-setup.exe"
-    run(str(previous(temp, suffix)), "/S")
+    renaming = version == "1.0.0"
+    run(str(previous(temp, suffix, version)), "/S")
     key = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\OriaTunnel"
     def value(path, name):
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as reg:
             return winreg.QueryValueEx(reg, name)[0]
     folder = Path(value(key, "InstallLocation").strip('"'))
-    assert value(key, "DisplayVersion") == "0.5.0"
-    old = folder / "oria-tunnel.exe"
+    assert value(key, "DisplayVersion") == ("0.5.0" if renaming else "1.0.0")
+    old = folder / ("oria-tunnel.exe" if renaming else "oria-ssh.exe")
     launch(old, profile)
     startup = r"Software\Microsoft\Windows\CurrentVersion\Run"
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, startup) as reg:
-        winreg.SetValueEx(reg, "OriaTunnel", 0, winreg.REG_SZ, f'"{old}" --background')
-    installer = assets / ("OriaSSH_1.0.0_" + suffix)
+        name = "OriaTunnel" if renaming else "OriaSSH"
+        winreg.SetValueEx(reg, name, 0, winreg.REG_SZ, f'"{old}" --background')
+    installer = assets / f"OriaSSH_{version}_{suffix}"
     with subprocess.Popen([str(installer), "/P", "/UPDATE"]) as update:
         try:
             status = update.wait(timeout=180)
@@ -94,9 +114,10 @@ foreach ($window in $windows) {
         if status != 0:
             raise subprocess.CalledProcessError(status, str(installer))
     new = folder / "oria-ssh.exe"
-    assert value(key, "DisplayName") == "OriaSSH" and value(key, "DisplayVersion") == "1.0.0"
+    assert value(key, "DisplayName") == "OriaSSH" and value(key, "DisplayVersion") == version
     assert Path(value(key, "InstallLocation").strip('"')) == folder
-    assert not old.exists()
+    if renaming:
+        assert not old.exists()
     assert value(startup, "OriaSSH") == f'"{new}" --background'
     assert value(r"Software\Classes\OriaTunnel.VNC\shell\open\command", "") == f'"{new}" "%1"'
     run("pwsh", "-NoProfile", "-Command", """
@@ -110,48 +131,85 @@ foreach ($dir in 'DesktopDirectory','Programs') {
 }
 """, env={**os.environ, "ORIA_QA_EXPECTED_EXE": str(new)})
     launch(new, profile)
+    if not renaming:
+        cli = folder / "oriassh.exe"
+        user_path = winreg.ExpandEnvironmentStrings(value("Environment", "Path"))
+        found = shutil.which("oriassh.exe", path=user_path)
+        assert found and Path(found).samefile(cli), "The installed CLI is missing from the user PATH"
+        verify_cli(cli, version)
 
 
-def macos(temp, assets, arch, profile):
-    mount, installed = temp / "volume", temp / "OriaTunnel.app"
+def macos(temp, assets, arch, profile, version):
+    name = "OriaTunnel" if version == "1.0.0" else "OriaSSH"
+    mount, installed = temp / "volume", temp / f"{name}.app"
     dmg_arch = "x64" if arch == "x86_64" else arch
-    run("hdiutil", "attach", str(previous(temp, dmg_arch + ".dmg")), "-mountpoint", str(mount), "-nobrowse", "-readonly")
+    run("hdiutil", "attach", str(previous(temp, dmg_arch + ".dmg", version)), "-mountpoint", str(mount), "-nobrowse", "-readonly")
     try:
         run("ditto", str(mount / installed.name), str(installed))
     finally:
         run("hdiutil", "detach", str(mount))
     exe = installed / "Contents/MacOS/oria-tunnel"
+    info_path = installed / "Contents/Info.plist"
+    baseline = "0.5.0" if version == "1.0.0" else "1.0.0"
+    assert plistlib.loads(info_path.read_bytes())["CFBundleShortVersionString"] == baseline
     launch(exe, profile)
     # Tauri replaces the bundle contents at the previously installed path.
     installed.rename(temp / "previous.app")
     installed.mkdir()
-    updater = next(assets.glob("OriaSSH_1.0.0_*.app.tar.gz"))
+    updater = assets / f"OriaSSH_{version}_{arch}.app.tar.gz"
     run("tar", "-xzf", str(updater), "-C", str(installed), "--strip-components", "1")
     run("codesign", "--verify", "--deep", "--strict", str(installed))
-    info = plistlib.loads((installed / "Contents/Info.plist").read_bytes())
-    assert info["CFBundleShortVersionString"] == "1.0.0"
+    info = plistlib.loads(info_path.read_bytes())
+    assert info["CFBundleShortVersionString"] == version
     assert info["CFBundleIdentifier"] == "com.oria-tunnel" and info["CFBundleExecutable"] == exe.name
     assert any("vnc" in item["CFBundleURLSchemes"] for item in info["CFBundleURLTypes"])
     launch(exe, profile)
+    if version == "2.0.0":
+        verify_cli(exe.with_name("oriassh"), version)
+
+
+def workspace_sample():
+    host = dict(id="upgrade-host", name="Upgrade fixture", address="127.0.0.1", port=1,
+                user="fixture", identityFiles=[], source="manual", sourceFile=None, diagnostics=[],
+                connection=dict(connectTimeoutSecs=15, keepaliveIntervalSecs=15, keepaliveMax=3),
+                authMethod="auto", tags=[], hidden=False, identityAgent=None, identitiesOnly=False,
+                proxyJump=None, fieldSources={}, configuredForwards=[])
+    rule = dict(id="upgrade-forward", name="Upgrade forward", color=None, hostId=host["id"],
+                bindAddress="127.0.0.1", bindPort=0, targetHost="127.0.0.1", targetPort=8080,
+                kind="L", connection=None, noRemoteCommand=True, remoteCommand="", background=False,
+                reconnect=dict(enabled=False, maxAttempts=0, initialDelaySecs=2, maxDelaySecs=60),
+                autoConnect=False, repeatCommandOnReconnect=False)
+    service = dict(id="upgrade-service", name="Upgrade service", hostIds=[host["id"]],
+                   ruleIds=[rule["id"]], revision="upgrade-fixture", noLocalEnvironment=False,
+                   actions=[], port=8080, executionEnabled=False)
+    return dict(hosts=[host], rules=[rule], services=[service], trustedKeys={}, hostSnapshots={},
+                hiddenHosts=["upgrade-fixture"], closeToTray=False, hostMetadata={}, sourceFiles=[],
+                autoSyncHosts=False)
 
 
 def main():
     if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or os.environ.get("GITHUB_ACTIONS") != "true":
         raise SystemExit("This installation check requires a disposable GitHub-hosted runner")
+    arch, version = sys.argv[1:]
+    if version not in ("1.0.0", "2.0.0"):
+        raise SystemExit("Unsupported upgrade target")
     windows_runner = os.name == "nt"
     data = Path(os.environ["APPDATA"]) if windows_runner else Path.home() / "Library/Application Support"
     profile = data / "com.oria-tunnel"
     config = profile / "connections.json"
     profile.mkdir(exist_ok=True, parents=True)
-    sample = dict(hosts=[], rules=[], services=[], trustedKeys={}, hostSnapshots={}, hiddenHosts=["upgrade-fixture"],
-                  closeToTray=False, hostMetadata={}, sourceFiles=[], autoSyncHosts=False)
+    sample = workspace_sample()
     with config.open("x", encoding="utf-8") as stream:
         json.dump(sample, stream)
     with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as folder:
-        (windows if windows_runner else macos)(Path(folder), Path("outputs/release-assets").resolve(), sys.argv[1], profile)
+        upgrade = windows if windows_runner else macos
+        upgrade(Path(folder), Path("outputs/release-assets").resolve(), arch, profile, version)
     result = json.loads(config.read_text(encoding="utf-8"))
     assert "upgrade-fixture" in result["hiddenHosts"] and result["closeToTray"] is False
-    print("Verified 0.5.0 to 1.0.0 upgrade, restart, VNC registration and workspace retention")
+    for collection in ("hosts", "rules", "services"):
+        assert [item["id"] for item in result[collection]] == [sample[collection][0]["id"]]
+    baseline = "0.5.0" if version == "1.0.0" else "1.0.0"
+    print(f"Verified {baseline} to {version} upgrade, restart, VNC registration and workspace retention")
 
 
 if __name__ == "__main__":

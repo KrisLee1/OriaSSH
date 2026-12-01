@@ -53,7 +53,7 @@ describe("first-use preferences", () => {
           expect(html).toContain(i18n.t(key));
         }
         expect(html).not.toContain(i18n.t("windowAppearance.opacity"));
-        expect(html).not.toContain("theme.oria.org.cn");
+        expect(html).not.toContain("https://oriamade.com/zh-CN/oria-theme/editor");
         expect(i18n.t("initialPreferences.done")).not.toBe(
           "initialPreferences.done",
         );
