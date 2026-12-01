@@ -9,8 +9,17 @@ import {
   exceedsPreviewHeight,
   insertCandidate,
   nativePowerShellOutput,
+  nativePowerShellCommand,
   retainBlocks,
 } from "./shell-editor";
+it("recovers a partial ConPTY command only from a submitted draft with a matching prompt echo", () => {
+  const draft = 'Write-Output "ready"';
+  const echo = "> " + draft;
+  expect(nativePowerShellCommand("W", draft, echo + "\nready")).toBe(draft);
+  expect(nativePowerShellCommand("pwd", draft, "> pwd\n" + echo)).toBe("pwd");
+  expect(nativePowerShellCommand(undefined, draft, "ready")).toBeUndefined();
+  expect(nativePowerShellCommand(undefined, null, echo)).toBeUndefined();
+});
 it("removes the native PowerShell echo after ConPTY prompt repaint rows", () => {
   const command = 'Write-Output "ready"';
   const echo = "> " + command;

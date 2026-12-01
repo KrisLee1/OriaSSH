@@ -121,10 +121,17 @@ node scripts/qa/agent-cli.mjs --transfers
 
 Windows 的 `--layered-permissions` 会另外检查 PowerShell 本机命令、文件与终端。Windows 回环服务夹具覆盖远端命令、转发、审批及 SFTP 传输。远端目录的 Python 处理器和隔离构建使用 macOS 或 Linux 夹具。
 
-Windows 构建 NSIS 包后，可用生成的脚本验证 CLI 安装、被动升级、PATH 注册失败及卸载。验收脚本重建临时产品安装包，使用独立的注册表键模拟用户 PATH。
+Windows 构建 NSIS 包后，可用生成的脚本验证 CLI 安装、被动升级、PATH 注册失败及卸载。验收脚本重建临时产品安装包，使用独立的注册表键模拟用户 PATH，并读取已安装桌面程序和 CLI 的 PE 文件头，核对两者均与包的目标架构一致。
 
 ```powershell
 pwsh -NoProfile -File scripts/qa/cli-install.ps1 -Template src-tauri/target/release/nsis/x64/installer.nsi
+```
+
+显式指定 ARM64 目标时，在 Windows ARM64 设备上运行：
+
+```powershell
+pnpm package:win --target aarch64-pc-windows-msvc
+pwsh -NoProfile -File scripts/qa/cli-install.ps1 -Template src-tauri/target/aarch64-pc-windows-msvc/release/nsis/arm64/installer.nsi
 ```
 
 SSH 配置语义对照测试还需要系统 OpenSSH 客户端，使用独立配置文件执行 `ssh -G -F`，不登录真实主机。

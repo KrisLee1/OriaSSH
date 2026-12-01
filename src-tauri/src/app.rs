@@ -892,6 +892,14 @@ impl AppState {
             .collect()
     }
 
+    fn begin_forward(&self, rule: &str, job: &str) {
+        let mut generations = self.generations.lock().unwrap();
+        // A restarted worker has no snapshot until its first notification.
+        // Readers of the new generation must not inherit the retired runtime.
+        self.runtimes.lock().unwrap().remove(rule);
+        generations.insert(rule.to_owned(), job.to_owned());
+    }
+
     fn record_forward(&self, job: &str, mut runtime: Runtime) -> ForwardUpdate {
         let mut generations = self.generations.lock().unwrap();
         if generations.get(&runtime.rule_id).map(String::as_str) != Some(job) {
@@ -2310,11 +2318,7 @@ async fn launch_impl(
         .lock()
         .unwrap()
         .insert(id.clone(), rule.clone());
-    state
-        .generations
-        .lock()
-        .unwrap()
-        .insert(id.clone(), run_id.clone());
+    state.begin_forward(&id, &run_id);
     let cancel = agent
         .as_ref()
         .map(|lease| lease.cancel.child_token())
@@ -3128,6 +3132,27 @@ pub fn cancel_import(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restarting_a_forward_retires_its_previous_snapshot_before_the_worker_reports() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::isolated(dir.path().join("connections.json"));
+        let stopped = Runtime {
+            rule_id: "rule".into(),
+            run_id: "first".into(),
+            status: "stopped".into(),
+            ..Runtime::default()
+        };
+        state.begin_forward("rule", "first");
+        assert_eq!(
+            state.record_forward("first", stopped.clone()),
+            ForwardUpdate::State
+        );
+        state.begin_forward("rule", "second");
+        assert_eq!(state.record_forward("first", stopped), ForwardUpdate::None);
+        assert!(!state.runtimes.lock().unwrap().contains_key("rule"));
+        assert_eq!(state.generations.lock().unwrap()["rule"], "second");
+    }
 
     #[test]
     fn forward_metrics_share_one_batch_and_keep_state_changes_immediate() {

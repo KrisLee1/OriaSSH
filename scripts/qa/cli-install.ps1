@@ -12,6 +12,11 @@ if ($original -notmatch '(?m)^!define INSTALLMODE "currentUser"\r?$' -or
     $original -notmatch '(?m)File /a "/oname=oriassh\.exe"') {
     throw 'Supply a generated OriaSSH NSIS installer with the CLI executable.'
 }
+if ($original -notmatch '(?m)^!define ARCH "(x64|arm64)"\r?$') {
+    throw 'Expected an x64 or arm64 OriaSSH installer.'
+}
+$packageArch = $Matches[1]
+$expectedMachine = @{ x64 = 0x8664; arm64 = 0xaa64 }[$packageArch]
 
 $name = 'OriaCliQA' + [guid]::NewGuid().ToString('N')
 $scheme = $name.ToLowerInvariant()
@@ -26,13 +31,16 @@ $scriptPath = Join-Path $root 'cli-path.ps1'
 
 function Run-Setup([string]$file, [string]$arguments, [int]$expectedExit = 0) {
     $process = Start-Process -FilePath $file -ArgumentList $arguments -WindowStyle Hidden -PassThru
-    if (!$process.WaitForExit(90000)) {
-        $process.Kill()
-        throw "Timed out running $file"
-    }
-    if ($process.ExitCode -ne $expectedExit) {
-        throw "$file exited with $($process.ExitCode), expected $expectedExit"
-    }
+    try {
+        if (!$process.WaitForExit(90000)) {
+            $process.Kill()
+            $process.WaitForExit()
+            throw "Timed out running $file"
+        }
+        if ($process.ExitCode -ne $expectedExit) {
+            throw "$file exited with $($process.ExitCode), expected $expectedExit"
+        }
+    } finally { $process.Dispose() }
 }
 
 function Build-Package([string]$version, [bool]$registerCli) {
@@ -79,6 +87,18 @@ function Expect-Path([string]$expected) {
     }
 }
 
+# The ARM64 OS can run x64 payloads under emulation. Check the files actually installed.
+function Assert-PayloadArchitecture([string]$file) {
+    $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($file))
+    try {
+        $reader.BaseStream.Position = 0x3c
+        $reader.BaseStream.Position = $reader.ReadUInt32()
+        if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne $expectedMachine) {
+            throw "Installed PE architecture mismatch in $file (expected $packageArch)."
+        }
+    } finally { $reader.Dispose() }
+}
+
 $uninstaller = Join-Path $install 'uninstall.exe'
 $desktop = Join-Path $install 'oria-ssh.exe'
 $cli = Join-Path $install 'oriassh.exe'
@@ -100,6 +120,8 @@ try {
     $installArgs = "/NS /D=$install"
 
     Run-Setup $setup "/S $installArgs"
+    Assert-PayloadArchitecture $desktop
+    Assert-PayloadArchitecture $cli
     Expect-Path "$originalPath;$install"
     if ((Get-Item -LiteralPath $ownership).GetValue('PathEntry') -cne $install) { throw 'CLI path ownership is missing' }
     $sessionPath = $env:Path
@@ -139,7 +161,6 @@ try {
     }
     Run-Setup $uninstaller "/S _?=$install"
     Expect-Path $originalPath
-    Write-Host 'Verified CLI install, passive upgrade, PATH discovery, registration failure and uninstall ownership.'
 } finally {
     if ((Test-Path -LiteralPath $desktop) -and (Test-Path -LiteralPath $uninstaller)) {
         Run-Setup $uninstaller "/S _?=$install"
@@ -148,6 +169,16 @@ try {
         if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key -Recurse -Force }
     }
     if ((Resolve-Path -LiteralPath $root).Path -eq (Join-Path ([IO.Path]::GetTempPath()) $name)) {
-        Remove-Item -LiteralPath $root -Recurse -Force
+        # The uninstaller image can remain locked briefly after the process exits.
+        for ($attempt = 0; ; $attempt++) {
+            try {
+                Remove-Item -LiteralPath $root -Recurse -Force
+                break
+            } catch [UnauthorizedAccessException], [IO.IOException] {
+                if ($attempt -ge 20) { throw }
+                Start-Sleep -Milliseconds 250
+            }
+        }
     }
 }
+Write-Host "Verified $packageArch desktop and CLI payloads, CLI install, passive upgrade, PATH discovery, registration failure and uninstall ownership."

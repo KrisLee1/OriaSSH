@@ -121,6 +121,14 @@ export function nativePowerShellOutput(command: string, screen: string) {
   }
   return screen;
 }
+
+export function nativePowerShellCommand(observed: string | undefined, submitted: string | null, screen: string) {
+  // ConPTY can emit a line feed while only the first character is painted.
+  // A submitted draft takes precedence only when its full visible echo matches.
+  if (submitted && submitted !== observed && nativePowerShellOutput(submitted, screen) !== screen)
+    return submitted;
+  return observed;
+}
 // CSS applies min(18lh, 46cqh) to the preview's border box.
 export function exceedsPreviewHeight(
   height: number,

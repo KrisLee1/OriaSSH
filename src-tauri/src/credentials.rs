@@ -348,12 +348,17 @@ mod platform {
         Foundation::{GetLastError, ERROR_NOT_FOUND},
         Security::Credentials::*,
     };
+    // SSH workspaces and VNC share the Windows user credential store. On
+    // Windows ARM64, overlapping calls for distinct targets can lose updates.
+    static STORE_ACCESS: Mutex<()> = Mutex::new(());
+
     fn wide(value: &str) -> Vec<u16> {
         value.encode_utf16().chain(Some(0)).collect()
     }
     pub fn read(target: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
         let name = wide(target);
         let mut credential = std::ptr::null_mut();
+        let _access = STORE_ACCESS.lock().unwrap();
         unsafe {
             if CredReadW(name.as_ptr(), CRED_TYPE_GENERIC, 0, &mut credential) == 0 {
                 return if GetLastError() == ERROR_NOT_FOUND {
@@ -400,13 +405,16 @@ mod platform {
             UserName: user.as_mut_ptr(),
             ..unsafe { std::mem::zeroed() }
         };
+        let _access = STORE_ACCESS.lock().unwrap();
         if unsafe { CredWriteW(&credential, 0) } == 0 {
             return Err(crate::native_message::plain("windowsCredentialSave"));
         }
         Ok(())
     }
     pub fn delete(target: &str) -> Result<(), String> {
-        if unsafe { CredDeleteW(wide(target).as_ptr(), CRED_TYPE_GENERIC, 0) } == 0
+        let name = wide(target);
+        let _access = STORE_ACCESS.lock().unwrap();
+        if unsafe { CredDeleteW(name.as_ptr(), CRED_TYPE_GENERIC, 0) } == 0
             && unsafe { GetLastError() } != ERROR_NOT_FOUND
         {
             return Err(crate::native_message::plain("windowsCredentialDelete"));
@@ -491,6 +499,28 @@ mod tests {
             let _ = self.vault.primary(&self.host).forget();
         }
     }
+    #[cfg(windows)]
+    #[test]
+    fn concurrent_scopes_keep_independent_windows_credentials() {
+        let ready = std::sync::Barrier::new(6);
+        std::thread::scope(|threads| {
+            for _ in 0..6 {
+                threads.spawn(|| {
+                    let fixture = Fixture::new();
+                    let entry = fixture.vault.primary(&fixture.host);
+                    let password = Zeroizing::new(uuid::Uuid::new_v4().to_string());
+                    ready.wait();
+                    for _ in 0..8 {
+                        fixture.save(&password);
+                        assert!(entry.read().unwrap().is_some_and(|s| *s == **password));
+                        entry.forget().unwrap();
+                        assert!(entry.read().unwrap().is_none());
+                    }
+                });
+            }
+        });
+    }
+
     #[test]
     fn vnc_migrates_a_verified_old_listener_key_and_forgets_both_entries() {
         let f = Fixture::new();

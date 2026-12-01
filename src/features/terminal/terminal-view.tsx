@@ -137,12 +137,16 @@ export default function TerminalView({
     switchingRef.current = true;
     setSwitching(true);
     if (command !== null) nativeSubmitted.current = true;
+    if (shell.nativePrompt && shell.prompt?.powershell) shell.powerShellDraft.current = command;
     try {
       await bridge.agentTerminalDraft(session.id, clientId, agentDraft.id, command,
         terminal.current?.modes.bracketedPasteMode ?? false);
       setEditedDraft((edited) => edited?.id === agentDraft.id ? undefined : edited);
     } catch (error) {
-      if (command !== null) nativeSubmitted.current = false;
+      if (command !== null) {
+        nativeSubmitted.current = false;
+        shell.powerShellDraft.current = null;
+      }
       onError(String(error));
     } finally {
       switchingRef.current = false;
@@ -171,6 +175,14 @@ export default function TerminalView({
   const rawCommand = useRef({ markedPrompt: false, running: false });
   const shellRef = useRef(shell);
   shellRef.current = shell;
+  const stagedCommand = agentDraft?.command;
+  useEffect(() => {
+    // The CLI can submit the visible draft after approval without a desktop
+    // key event. The next prompt verifies its echo before archiving the block.
+    if (turn || !session.agentName) shell.powerShellDraft.current = null;
+    else if (stagedCommand && shell.nativePrompt && shell.prompt?.powershell)
+      shell.powerShellDraft.current = stagedCommand;
+  }, [stagedCommand, agentDraft?.id, shell.nativePrompt, shell.prompt?.powershell, shell.powerShellDraft, turn, session.agentName]);
   useEffect(() => {
     // An integrated prompt can log out cleanly and let the remote shell save its history.
     // A foreground program or plain PTY is disconnected directly by the workspace.

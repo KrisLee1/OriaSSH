@@ -1,4 +1,5 @@
 // Injected only into the isolated native QA build.
+let scenarioComplete = false;
 const report = async (name, error, drag) => {
   const response = await fetch(endpoint, {
     method: "POST",
@@ -6,6 +7,7 @@ const report = async (name, error, drag) => {
   });
   const value = await response.json();
   if (!response.ok) throw Error(value.error);
+  if (name === "complete") scenarioComplete = true;
   return value;
 };
 const ipc = (cmd, args = {}) => window.__TAURI_INTERNALS__.invoke(cmd, args);
@@ -448,7 +450,7 @@ async function run() {
     await until(
       () =>
         hasModal()
-          ?.querySelector('[data-slot="empty"]')
+          ?.querySelector('[role="tabpanel"]:not([hidden]) [data-slot="empty"]')
           ?.textContent.includes("还没有 Agent 接入"),
       "empty identity list",
     );
@@ -1853,7 +1855,9 @@ async function remoteRun(hostId) {
     await ipc("clear_password", { id: hostId });
   }
 }
-run().catch((e) =>
+run().then(() => {
+  if (scenarioComplete) return ipc("quit_app");
+}).catch((e) =>
   report(
     "failure",
     step +

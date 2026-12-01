@@ -105,6 +105,7 @@ function buildAndDownload(task, name, expected) {
   assert.deepEqual(fs.readFileSync(path.join(layeredDownloads, name)), artifact);
 }
 let finish;
+let completedStages = false;
 const complete = new Promise((resolve) => {
   finish = resolve;
 });
@@ -1946,7 +1947,7 @@ const server = http.createServer(async (req, res) => {
     const result = await stage(name);
     console.log(name);
     res.end(JSON.stringify(result));
-    if (name === "complete") finish(null);
+    if (name === "complete") completedStages = true;
   } catch (error) {
     res.statusCode = 400;
     res.end(JSON.stringify({ error: String(error) }));
@@ -2122,7 +2123,7 @@ try {
     stdio: ["ignore", "ignore", "inherit"],
   });
   app.once("error", finish);
-  app.once("exit", () => finish(Error("QA app exited")));
+  app.once("exit", (code) => finish(completedStages && code === 0 ? null : Error("QA app exited: " + code)));
   timer = setTimeout(() => finish(Error("QA timed out")), catalog ? 600000 : demo ? 240000 : 150000);
   const error = await complete;
   if (error) throw error;
@@ -2136,5 +2137,5 @@ try {
   await Promise.all([...sftpServers, ...(fixture ? [fixture] : [])].map(stopFixture));
   await terminate(shellFixture);
   server.close();
-  fs.rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+  await fs.promises.rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 });
 }

@@ -145,7 +145,10 @@ pub async fn spawn_shell(
             command
         } else {
             process.arg("-NoExit");
-            "function global:PSConsoleHostReadLine { [Console]::ReadLine() }; function global:prompt { 'oria-e2> ' }".into()
+            // The Windows PowerShell host reads wide characters directly.
+            // .NET Framework's byte-oriented Console.ReadLine loses CJK input
+            // on older ConPTY hosts when the input code page is UTF-8.
+            "function global:PSConsoleHostReadLine { $Host.UI.ReadLine() }; function global:prompt { 'oria-e2> ' }".into()
         };
         let utility = powershell
             .join("Modules/Microsoft.PowerShell.Utility/Microsoft.PowerShell.Utility.psd1");

@@ -7,6 +7,7 @@ import {
   environmentNames,
   editorRequest,
   nativePowerShellOutput,
+  nativePowerShellCommand,
   retainBlocks,
   type CommandBlock,
   type ArchivedBlock,
@@ -61,6 +62,7 @@ export function useShellEditor(
   const send = useRef<((text: string) => boolean) | null>(null);
   const sequence = useRef(0);
   const nativeCommand = useRef<string | undefined>(undefined);
+  const powerShellDraft = useRef<string | null>(null);
   const completedScreen = useRef<ReturnType<typeof captureOutput> | null>(null);
   const state = useRef<{
     prompt: Prompt | null;
@@ -111,6 +113,7 @@ export function useShellEditor(
   };
   useEffect(() => {
     if (!active) {
+      powerShellDraft.current = null;
       state.current.editing = false;
       setEditing(false);
       cancelPending();
@@ -144,11 +147,15 @@ export function useShellEditor(
         completedScreen.current ??
         captureOutput(term, true, endRow, powershell);
       completedScreen.current = null;
+      const nativeLine = native && powershell
+        ? nativePowerShellCommand(nativeCommand.current, powerShellDraft.current, output)
+        : nativeCommand.current;
+      powerShellDraft.current = null;
       if (old || output.trim()) {
         const done = old || {
           ...(state.current.prompt || { cwd: fields[0], home: fields[1] }),
           id: ++sequence.current,
-          command: native && state.current.prompt ? (nativeCommand.current ?? "") : "",
+          command: native && state.current.prompt ? (nativeLine ?? "") : "",
           output: "",
         };
         let body = output;
@@ -176,7 +183,7 @@ export function useShellEditor(
         };
         if (block.command) onCompleted?.(block, native && !old);
         setBlocks((list) => retainBlocks(list, block));
-        const admitted = native ? nativeCommand.current : old?.command;
+        const admitted = native ? nativeLine : old?.command;
         if (admitted && fields[2] === "1")
           setHistory((list) =>
             [admitted, ...list.filter((item) => item !== admitted)].slice(
@@ -260,6 +267,7 @@ export function useShellEditor(
     prompt,
     nativePrompt,
     nativeCommand,
+    powerShellDraft,
     editing,
     blocks,
     running,
