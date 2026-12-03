@@ -852,7 +852,15 @@ mod tests {
             scan.refresh_inputs(inputs(), false).unwrap().hosts[0].address,
             "old.invalid"
         );
+        let modified = first.metadata().unwrap().modified().unwrap();
         std::fs::write(&first, "Host one\n HostName new.invalid\n").unwrap();
+        // Fast same-size writes can share a timestamp on Windows runners.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&first)
+            .unwrap()
+            .set_modified(modified - std::time::Duration::from_secs(2))
+            .unwrap();
         assert_eq!(
             scan.refresh_inputs(inputs(), false).unwrap().hosts[0].address,
             "new.invalid"

@@ -629,11 +629,18 @@ async fn cancellation_and_configuration_change_during_wait_prevent_late_forward_
     assert_eq!(o.view(&s, "identity", timestamp()).status.value, "unknown");
     let valid = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let mut s = service();
-    s.control.health_probe.as_mut().unwrap().command = "fixture-health-closed".into();
+    s.control.health_probe.as_mut().unwrap().command = "fixture-fail".into();
     s.control.health_probe.as_mut().unwrap().not_ready_codes = vec![7];
-    let mut r = request(port, s, Operation::Connect);
+    let mut r = request(port, s.clone(), Operation::Connect);
     let gate = valid.clone();
     r.validate = Arc::new(move || gate.load(Ordering::SeqCst));
+    let observations = o.clone();
+    r.changed = Arc::new(move || {
+        // Change the configuration after the first completed probe, before its retry.
+        if observations.view(&s, "identity", timestamp()).health.value == "notReady" {
+            valid.store(false, Ordering::SeqCst);
+        }
+    });
     r.forward = Some(forward_counter(calls.clone()));
     let (_, cancel, _) = m.register(run("change")).unwrap();
     let job = tokio::spawn(control::execute(
@@ -643,8 +650,6 @@ async fn cancellation_and_configuration_change_during_wait_prevent_late_forward_
         cancel,
         r,
     ));
-    phase(&m, "change", "checking-health").await;
-    valid.store(false, Ordering::SeqCst);
     job.await.unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert!(m
