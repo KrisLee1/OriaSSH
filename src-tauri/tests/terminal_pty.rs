@@ -198,29 +198,31 @@ async fn real_pty_supports_utf8_resize_line_editing_interrupt_job_control_and_eo
     manager
         .input(&s.id, "client", 5, b"printf 'edited\\n'\r".to_vec())
         .unwrap();
-    wait_text(&bytes, mark, "edited\r\n").await;
+    let edited = wait_text(&bytes, mark, "edited\r\n").await;
+    wait_text(&bytes, edited, "oria-e2> ").await;
+    // The foreground process emits its own markers after Bash transfers the terminal to it.
+    let foreground = b"/bin/bash -c 'trap \"echo pty-resumed\" CONT; echo pty-ready; while :; do read -r line; done'\r";
     let mark = bytes.lock().unwrap().len();
     manager
-        .input(&s.id, "client", 6, b"sleep 30\r".to_vec())
+        .input(&s.id, "client", 6, foreground.to_vec())
         .unwrap();
-    wait_text(&bytes, mark, "sleep 30").await;
+    let started = wait_text(&bytes, mark, "\r\npty-ready\r\n").await;
     manager.input(&s.id, "client", 7, vec![3]).unwrap();
-    wait_text(&bytes, mark, "oria-e2> ").await;
+    wait_text(&bytes, started, "oria-e2> ").await;
     let mark = bytes.lock().unwrap().len();
     manager
-        .input(&s.id, "client", 8, b"sleep 30\r".to_vec())
+        .input(&s.id, "client", 8, foreground.to_vec())
         .unwrap();
-    wait_text(&bytes, mark, "sleep 30").await;
+    wait_text(&bytes, mark, "\r\npty-ready\r\n").await;
     manager.input(&s.id, "client", 9, vec![26]).unwrap();
     wait_text(&bytes, mark, "Stopped").await;
     let resumed = bytes.lock().unwrap().len();
     manager
         .input(&s.id, "client", 10, b"fg\r".to_vec())
         .unwrap();
-    wait_text(&bytes, resumed, "sleep 30").await;
-    let mark = bytes.lock().unwrap().len();
+    let resumed = wait_text(&bytes, resumed, "\r\npty-resumed\r\n").await;
     manager.input(&s.id, "client", 11, vec![3]).unwrap();
-    wait_text(&bytes, mark, "oria-e2> ").await;
+    wait_text(&bytes, resumed, "oria-e2> ").await;
     manager.input(&s.id, "client", 12, vec![4]).unwrap();
     tokio::time::timeout(Duration::from_secs(5), job)
         .await
