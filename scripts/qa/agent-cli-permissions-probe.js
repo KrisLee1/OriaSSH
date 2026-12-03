@@ -89,7 +89,7 @@ async function runLayeredPermissions() {
     trigger.style.maxWidth = "150px";
     try {
       const list = await openOptions(root, name);
-      const option = await until(() => text('[role="option"]', longAccountLabel + " · unused", list), "long account option");
+      const option = await until(() => text('[role="option"]', `unused (${longAccountLabel})`, list), "long account option");
       const popup = list.closest('[data-slot="select-content"]');
       const optionText = option.querySelector('[data-slot="select-item-text"]');
       if (!popup || popup.dataset.fitOptions !== "true" || !optionText) throw Error("No fitted dropdown for account options");
