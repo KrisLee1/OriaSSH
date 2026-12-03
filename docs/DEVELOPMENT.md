@@ -112,12 +112,15 @@ Agent CLI 帮助和权限模型可离线回归。Windows 和 macOS 桌面回归�
 cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --bin oriassh --test cli_help
 cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --lib app::agent::
 pnpm build
+node scripts/qa/agent-cli.mjs --welcome
 node scripts/qa/agent-cli.mjs --layered-permissions
 node scripts/qa/agent-cli.mjs --permissions
 node scripts/qa/agent-cli.mjs --canvas
 node scripts/qa/agent-cli.mjs --runtime
 node scripts/qa/agent-cli.mjs --transfers
 ```
+
+`--welcome` 验证新工作区的 CLI 和 Skill 默认选项、分别关闭后的安装行为，以及完成后重载仍保留选择。测试 Skill 写入临时工作区的 `.agents/skills` 目录。
 
 Windows 的 `--layered-permissions` 会另外检查 PowerShell 本机命令、文件与终端。Windows 回环服务夹具覆盖远端命令、转发、审批及 SFTP 传输。远端目录的 Python 处理器和隔离构建使用 macOS 或 Linux 夹具。
 

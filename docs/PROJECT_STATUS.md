@@ -1,10 +1,16 @@
 # OriaSSH 项目状态
 
-## OriaSSH 2.0.0 发布准备（2026-12-02）
+## OriaSSH 2.1.0（2026-12-03）
 
-源码版本为 2.0.0。八种语言的 README、[使用指南](USAGE.md#使用本机-agent-cli)和[更新日志](releases/v2.0.0.md)已同步。2.0 新增本机 Agent CLI，可在授权范围内配置工作区、排查 SSH 终端问题、传输文件并开发和部署远程服务。签名安装包、四平台验收和正式发布状态以[发布流程](RELEASING.md)和 [GitHub Releases](https://github.com/KrisLee1/OriaSSH/releases) 为准。
+源码版本为 2.1.0。首次欢迎设置、「Agent 活动」和「设置 → Agent 访问」提供 CLI 与 Skill 设置。首次请求项目目录时，可在同一张审批卡核对账户、路线和路径，选择「本次允许」或「添加目录」。Windows 文本保存遇到短暂的文件占用时会重试。[使用指南](USAGE.md#使用本机-agent-cli) · [2.1.0 更新说明](releases/v2.1.0.md)
 
-本机 macOS ARM64 的 2.0.0 工作区预检通过：前端 483 项、生产构建、Rust 库 367 项（另有 3 项专项测试按默认配置忽略）、CLI 与离线帮助 16 项、隔离 SSH 集成 41 项、发布脚本与更新验签 11 项，以及 Rust 格式和全目标严格 Clippy。隔离环境下 `oriassh --version` 返回 `oriassh 2.0.0`。发布脚本按 `v2.0.0` 加载经确认的更新日志。2.0.0 四平台签名产物及从 1.0.0 的实际安装升级留待发布候选构建验证。
+macOS Apple Silicon 本机通过 483 项前端测试、生产构建、370 项 Rust 库测试、58 项 CLI 与回环集成测试、11 项发布及验签测试、Rust 格式和严格 Clippy。隔离桌面验证了首次欢迎页的默认 Skill 安装、关闭 Skill 或 CLI 后跳过安装，以及重载后保留选择。`oriassh --version` 返回 `oriassh 2.1.0`。[复测命令](DEVELOPMENT.md#检查与测试)
+
+发布工作流使用 `v2.1.0` 标签构建四平台安装包，在隔离运行器中验证从已公开的 v2.0.0 覆盖升级。构建、验签和公开状态可在 GitHub 查看。[签名构建](https://github.com/KrisLee1/OriaSSH/actions/runs/47032016740) · [GitHub Releases](https://github.com/KrisLee1/OriaSSH/releases)
+
+## OriaSSH 2.0.0（2026-12-02）
+
+v2.0.0 新增本机 Agent CLI，支持在授权范围内配置工作区、排查 SSH 终端问题、传输文件及开发和部署远程服务。[更新说明](releases/v2.0.0.md) · [正式发布](https://github.com/KrisLee1/OriaSSH/releases/tag/v2.0.0)
 
 ## Windows ARM64 原生验收（2026-12-01）
 
