@@ -273,35 +273,29 @@ async fn permissions(entry: &Entry, temporary: &str) -> Result<()> {
         }
     }
 }
-async fn commit(entry: &Entry, temporary: &str) -> Result<()> {
-    #[cfg(windows)]
-    if matches!(entry.fs, Fs::Local) {
-        let path = entry.path.clone();
-        let temporary = temporary.to_owned();
-        return tokio::task::spawn_blocking(move || {
-            use windows::{
-                core::PCWSTR,
-                Win32::Storage::FileSystem::{ReplaceFileW, REPLACE_FILE_FLAGS},
-            };
-            let path: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
-            let temporary: Vec<u16> = temporary.encode_utf16().chain(Some(0)).collect();
-            // Preserve the original Windows ACL and attributes when replacing content.
-            unsafe {
-                ReplaceFileW(
-                    PCWSTR(path.as_ptr()),
-                    PCWSTR(temporary.as_ptr()),
-                    PCWSTR::null(),
-                    REPLACE_FILE_FLAGS(0),
-                    None,
-                    None,
-                )
-            }
-            .map_err(err)
-        })
-        .await
-        .map_err(err)?;
-    }
-    entry.fs.rename(temporary, &entry.path, true).await
+#[cfg(windows)]
+async fn replace_local_text(path: &str, temporary: &str) -> std::io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
+    let path: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
+    let temporary: Vec<u16> = temporary.encode_utf16().chain(Some(0)).collect();
+    tokio::task::spawn_blocking(move || {
+        // Preserve the original Windows ACL and attributes when replacing content.
+        if unsafe {
+            ReplaceFileW(
+                path.as_ptr(),
+                temporary.as_ptr(),
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        } == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    })
+    .await?
 }
 impl Manager {
     pub async fn read_text(&self, id: &str) -> Result<TextDocument> {
@@ -410,30 +404,59 @@ impl Manager {
         }
         .await;
         let closed = writer.close().await;
-        let prepared: Result<()> = async {
+        // Preparation failures leave the staged file here to clean up. After a
+        // replacement attempt, reconcile its result against the file on disk.
+        let publication: Result<Result<()>> = async {
             prepared?;
             closed?;
             permissions(entry, &temporary).await?;
-            let (current, current_meta) = snapshot(entry).await?;
-            if current != original || current_meta != meta {
-                return Err("editChanged".into());
+            let check_version = || async {
+                let (current, current_meta) = snapshot(entry).await?;
+                if current != original || current_meta != meta {
+                    return Err("editChanged".into());
+                }
+                if self.closing.load(Ordering::SeqCst) {
+                    return Err("cancelled".into());
+                }
+                Ok::<(), String>(())
+            };
+            check_version().await?;
+            #[cfg(windows)]
+            if matches!(entry.fs, Fs::Local) {
+                use windows_sys::Win32::Foundation::{
+                    ERROR_SHARING_VIOLATION, ERROR_UNABLE_TO_REMOVE_REPLACED,
+                };
+                let mut result = replace_local_text(&entry.path, &temporary).await;
+                for ms in [10, 20, 40, 80, 160] {
+                    // Both errors leave the original and staged names in place.
+                    let code = result.as_ref().err().and_then(std::io::Error::raw_os_error);
+                    if !matches!(
+                        code.map(|n| n as u32),
+                        Some(ERROR_SHARING_VIOLATION | ERROR_UNABLE_TO_REMOVE_REPLACED)
+                    ) {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                    check_version().await?;
+                    result = replace_local_text(&entry.path, &temporary).await;
+                }
+                return Ok(result.map_err(err));
             }
-            if self.closing.load(Ordering::SeqCst) {
-                return Err("cancelled".into());
-            }
-            Ok(())
+            Ok(entry.fs.rename(&temporary, &entry.path, true).await)
         }
         .await;
-        if let Err(code) = prepared {
-            return Err(match entry.fs.remove(&temporary, false).await {
-                Ok(()) => code.into(),
-                Err(_) => TextSaveError {
-                    code: "cleanupFailed".into(),
-                    temporary: Some(temporary),
-                },
-            });
-        }
-        let committed = commit(entry, &temporary).await;
+        let committed = match publication {
+            Ok(committed) => committed,
+            Err(code) => {
+                return Err(match entry.fs.remove(&temporary, false).await {
+                    Ok(()) => code.into(),
+                    Err(_) => TextSaveError {
+                        code: "cleanupFailed".into(),
+                        temporary: Some(temporary),
+                    },
+                })
+            }
+        };
         let current = snapshot(entry).await;
         match current {
             Ok((current, current_meta)) if current == bytes => {
@@ -620,6 +643,47 @@ mod tests {
         );
         assert_eq!(tokio::fs::read(path).await.unwrap(), b"external");
         assert!(manager.active_ids().is_empty());
+    }
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_save_rechecks_the_version_when_a_delete_share_lock_clears() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+        for external_edit in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let (manager, id, path) = file(root.path(), b"original").await;
+            let document = manager.read_text(&id).await.unwrap();
+            let lock = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .open(&path)
+                .unwrap();
+            let save = manager.write_text(&id, &document.version, "my edit");
+            tokio::pin!(save);
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(60), &mut save)
+                    .await
+                    .is_err()
+            );
+            if external_edit {
+                std::fs::write(&path, b"external").unwrap();
+            }
+            drop(lock);
+            if external_edit {
+                assert_eq!(save.await.err().unwrap().code, "editChanged");
+                assert_eq!(std::fs::read(&path).unwrap(), b"external");
+            } else {
+                assert_eq!(save.await.unwrap().text, "my edit");
+                assert_eq!(std::fs::read(&path).unwrap(), b"my edit");
+            }
+            assert!(manager.active_ids().is_empty());
+            assert!(!std::fs::read_dir(root.path()).unwrap().any(|e| e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".oria-edit-")));
+        }
     }
     #[tokio::test]
     async fn new_text_files_are_empty_editable_and_do_not_replace_existing_files() {
