@@ -7,8 +7,10 @@ import { ServiceReview, ServiceEnableDialog } from "./service-review";
 import { reviewScript, OutputDecoder } from "./command-model";
 import {
   ImportConfigReview,
+  importAutomaticServices,
   importDependencies,
 } from "@/features/tunnels/import-config";
+import { emptyHost } from "@/features/tunnels/rule-model";
 import { ConfigExportDialog } from "@/features/tunnels/config-export";
 import type {
   ImportPreview,
@@ -204,6 +206,53 @@ describe("service package review", () => {
     expect(html).not.toContain("HEALTH_CANARY");
     expect(html).toContain('checked=""');
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*>核对清单/);
+  });
+  it("identifies same-named service cards by their host in both package selectors", () => {
+    const hosts = ["Alpha", "Beta"].map(name => ({ ...emptyHost(), id: name, name }));
+    const services = hosts.map(host => ({ ...service, id: host.id + "-service", hostIds: [host.id] }));
+    const exported = renderToStaticMarkup(<ConfigExportDialog
+      data={{ hosts, rules: [], services } as unknown as Snapshot} mode="share" close={() => {}}
+    />);
+    const preview = {
+      token: "preview", fileName: "fixture.json", version: 3, selectedHostIds: [], rules: [],
+      hosts: hosts.map(({ id, name }) => ({ id, name, endpoint: name, conflict: false, blocked: false, keyPaths: [], keyPathsOmitted: false })),
+      services: services.map(profile => ({ ...profile, endpoint: profile.hostIds[0], conflict: false })),
+    } as ImportPreview;
+    const imported = renderToStaticMarkup(<ImportConfigReview preview={preview} hosts={[]} busy={false}
+      close={() => {}} submit={async () => true} />);
+    for (const html of [exported, imported]) {
+      expect(html).toContain("Model · Alpha");
+      expect(html).toContain("Model · Beta");
+    }
+  });
+  it("previews one automatic service for each selected local forward without a selected owner", () => {
+    const host = { id: "host", name: "Fixture host", endpoint: "fixture@host:22", blocked: false, conflict: false, keyPaths: [], keyPathsOmitted: false };
+    const rule = (id: string, kind?: "L" | "R" | "D") => ({
+      id, kind, name: "Forward " + id, hostId: host.id, path: (kind ?? "L") + " · 127.0.0.1:1234 → db.example:5432",
+      conflict: false, listenerConflict: false, commandOmitted: false,
+    });
+    const rules = [rule("one", "L"), rule("two", "L"), rule("three", "D"), rule("four", "R"), rule("no-kind")];
+    const owners = ["one-owner", "also-one-owner"].map(id => ({
+      ...service, id, ruleIds: ["one", "three"], hostIds: [host.id], endpoint: host.endpoint, conflict: false,
+    }));
+    const preview = { hosts: [host], rules, services: owners, fileName: "forwards.json", token: "p", version: 2 } as ImportPreview;
+    const selected = rules.map(item => item.id);
+    expect(importAutomaticServices(preview, selected, []).map(item => item.id)).toEqual(["one", "two"]);
+    expect(importAutomaticServices(preview, selected, [owners[0].id]).map(item => item.id)).toEqual(["two"]);
+    expect(importAutomaticServices(preview, ["one"], [owners[1].id])).toEqual([]);
+    expect(importAutomaticServices(preview, [], [])).toEqual([]);
+
+    const html = renderToStaticMarkup(<ImportConfigReview
+      preview={{ ...preview, version: 1, services: undefined }} hosts={[]} busy={false} close={() => {}} submit={async () => true}
+    />);
+    const label = i18n.t("importAutoServices", { ns: "tunnel" });
+    const auto = html.split('aria-label="' + label + '"')[1]?.split("</section>")[0];
+    expect(auto).toContain(label + " · 2");
+    expect(auto).toContain("Forward one · Fixture host");
+    expect(auto).toContain("Forward two · Fixture host");
+    expect(auto).toContain("db.example:5432");
+    expect(auto).not.toContain("Forward three");
+    expect(html).toContain(i18n.t("sharing.importSelected", { ns: "commands", services: 2, forwards: 5 }));
   });
   it("starts sharing with an empty scope and service scripts excluded", () => {
     const html = renderToStaticMarkup(

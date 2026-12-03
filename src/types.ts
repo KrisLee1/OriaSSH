@@ -168,6 +168,7 @@ export interface ImportPreview {
     logins?: { id: string; label: string; user: string }[];
   }[];
   rules: {
+    kind?: Rule["kind"];
     id: string;
     name: string;
     hostId: string;
@@ -247,6 +248,7 @@ export interface PresetAction {
 export interface RemoteService {
   loginByHost?: Record<string, string>;
   directProtocol?: DirectProtocol | null;
+  // The workspace sends at most one owner using the existing wire format.
   hostIds?: string[];
   port?: number | null;
   category?: string | null;
@@ -308,7 +310,8 @@ export interface StartServiceRequest {
 serviceId:string;revision:string;requestId:string;operation:ServiceOperation;actionId?:string;ruleId?:string;confirmed:boolean;secrets:Record<string,string>;rememberHostIds:string[]}
 
 export interface ImportServicePreview {
-  id:string;name:string;executionHostId:string;endpoint:string;ruleIds:string[];noLocalEnvironment:boolean;actions:PresetAction[];control:ServiceControl;conflict:boolean;
+  reviewSourceId?: string;
+  id:string;name:string;endpoint:string;ruleIds:string[];noLocalEnvironment:boolean;actions:PresetAction[];control:ServiceControl;conflict:boolean;
   hostIds?: string[];
   loginByHost?: Record<string, string>;
 }

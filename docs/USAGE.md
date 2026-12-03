@@ -72,8 +72,8 @@ OriaSSH 通过可视化界面管理 SSH 隧道和远程服务，让你无需记�
 下面以浏览器访问服务器上已经运行的网页为例。假设管理员告知：SSH 地址为 `ssh.example.com`，端口 `22`，用户名 `devuser`，网页在服务器的 `127.0.0.1:3000`。
 
 1. **添加主机**：点击「添加主机」，填写 SSH 地址和端口，从「默认 SSH 凭证」选择账号。可从旁边的「SSH 凭证管理」新建账号凭证，也可以添加从已有 SSH 配置发现的主机。
-2. **新建转发**：从「此电脑」的边缘向画布空白处拖出一条线，松开后选择刚添加的主机，方式选 **L · 访问远端服务**，名称可填「开发网页」。
-3. **填写入口和目标**：本机监听地址填 `127.0.0.1`，选择「固定端口」并填 `13000`。目标地址填 `127.0.0.1`，端口填 `3000`。服务协议选择 **HTTP**，其他参数先保留默认值。
+2. 在刚添加的主机卡上点击「＋」，添加名为「开发网页」的服务，端口填 `3000`，协议选 **HTTP**。在服务卡与「此电脑」之间拖线，创建属于这张服务卡的 L 转发。
+3. 点击服务卡上的 L 标签，编辑转发。本机监听地址填 `127.0.0.1`，选择固定端口并填 `13000`。目标地址填 `127.0.0.1`，目标端口沿用服务卡的 `3000`。
 4. **保存并启动**：按提示完成认证，首次连接时与管理员核对主机指纹；使用跳板时逐跳核对。
 5. **打开网页**：规则显示「监听中」后点击「打开服务」，或在本机浏览器打开 `http://127.0.0.1:13000`。应看到远端网页；如果打不开，按[排错表](#查看状态与排查问题)检查目标服务。
 
@@ -110,7 +110,7 @@ OriaSSH 通过可视化界面管理 SSH 隧道和远程服务，让你无需记�
 
 安装后可以直接告诉本机 Agent「用 OriaSSH 列出主机」或「用 OriaSSH 为开发机添加一个转发」。Windows 安装程序自动注册用户 PATH，macOS 若选用发布页提供的 PKG，会同时安装应用和终端命令。打开新终端或重新打开 Agent 即可输入 `oriassh`。用 DMG 将应用拖入「应用程序」后，OriaSSH 首次启用 CLI 时也会尝试注册命令；若系统目录需要管理员权限，在「设置 → Agent 访问」点击「启用终端命令」，完成系统授权即可。
 
-「Agent 活动」空白面板从上到下显示「开启 CLI」「添加 Skill」和「提示词」。在活动面板或「设置 → Agent 访问」点击「复制提示词」，将「使用 oriassh 做……」粘贴到本机 Agent 的对话里，把省略号换成要做的事。打开「开启 CLI」开关后可复制提示词或添加 Skill。Skill 添加成功后，两处均收起提示词，并提供「更改目录」和「移除 Skill」。移除成功后会重新显示提示词。当应用内置 Skill 有更新且已安装的文件仍是 OriaSSH 写入的原版时，两处都会显示「更新 Skill」，点击即可在原目录更新。若 Skill 文件已被修改，OriaSSH 会保留文件并提示路径。
+「Agent 活动」空白面板从上到下显示「开启 CLI」「添加 Skill」和「提示词」。在活动面板或「设置 → Agent 访问」点击「复制提示词」，将「使用 oriassh 做……」粘贴到本机 Agent 的对话里，把省略号换成要做的事。打开「开启 CLI」开关后可复制提示词或添加 Skill。Skill 添加成功后，两处均收起提示词，并提供「更改目录」和「移除」。移除成功后会重新显示提示词。当应用内置 Skill 有更新且已安装的文件仍是 OriaSSH 写入的原版时，两处都会显示「更新」，点击即可在原目录更新。若 Skill 文件已被修改，OriaSSH 会保留文件并提示路径。
 
 「添加 Skill」是可选操作，可帮助 Agent 根据任务判断何时使用 OriaSSH。默认安装到 `~/.agents/skills/oriassh/SKILL.md`，也可以选择 Agent 会读取的其他 Skills 目录。安装后可在设置中更改目录，OriaSSH 校验新副本后会清理旧位置中由它安装且未修改的副本。若 Agent 尚未发现 Skill，请重新打开 Agent。
 
@@ -154,15 +154,17 @@ oriassh --profile dev config apply --plan <planId> --json
 
 预览返回变更内容、拟建对象的 ID 及 `planId`。同一计划可安全重试。提交成功后，整组配置一起出现在画布中，转发保持停止。新主机需由用户开放后才出现在该 Agent 的列表中。CLI 也可通过 `--file -` 从标准输入读取草稿。
 
-- **已有对象**。用 `host list`、`service list`、`forward list` 查询可见资源。草稿顶层指定 `hostId`，已有服务或转发在对应对象里指定 `id`。例如 `{"hostId":"…","host":{"name":"测试机"}}` 修改显示名。L 的目标端口或 R 的远端监听端口须与关联服务匹配。D 使用回环监听，可在转发草稿中用 `forward.serviceId` 追加同一主机上的服务，各服务使用自己的端口。要一次设置已有 D 转发的全部关联，提交 `{"hostId":"HOST","forward":{"id":"FORWARD","serviceIds":["SERVICE_A","SERVICE_B"]}}`。空数组表示解除所有关联。
-- **删除主机、服务或转发配置**。运行 `oriassh help delete` 查看三种草稿和提交步骤。用 `config list` 查找所属主机及资源 ID。草稿格式为 `{"hostId":"…","delete":{"kind":"forward","id":"…"}}`。`kind` 可以是 `host`、`service` 或 `forward`。删除主机时两个 ID 都填主机 ID。用 `config preview --file draft.json` 查看关联影响，再用 `config apply --plan PLAN_ID` 提交，按当前删除权限执行或在桌面确认。删除服务配置会同步停止并删除其关联的本地转发（L），包括在该主机按目标端口唯一匹配到该服务的旧规则。预览列出将删除的转发，以及会失去这些关联的其他服务。R/D 和无关的 L 规则保留。旧版本已留下的转发可按规则 ID 单独预览并确认删除。正在执行的服务动作或服务终端需要先结束。
+- **已有对象**。用 `host list`、`service list`、`forward list` 查询可见资源。草稿顶层指定 `hostId`，已有服务或转发在对应对象里指定 `id`。例如 `{"hostId":"…","host":{"name":"测试机"}}` 修改显示名。新建 L 转发时，用 `forward.serviceId` 指定所属服务，或在同一份草稿中创建服务和转发。L 的目标端口或 R 的远端监听端口须与关联服务匹配。D 使用回环监听，可在转发草稿中用 `forward.serviceId` 追加同一主机上的服务，各服务使用自己的端口。要一次设置已有 D 转发的全部关联，提交 `{"hostId":"HOST","forward":{"id":"FORWARD","serviceIds":["SERVICE_A","SERVICE_B"]}}`。空数组表示解除所有关联。
+- **删除主机、服务或转发配置**。运行 `oriassh help delete` 查看三种草稿和提交步骤。用 `config list` 查找所属主机及资源 ID。草稿格式为 `{"hostId":"…","delete":{"kind":"forward","id":"…"}}`。`kind` 可以是 `host`、`service` 或 `forward`。删除主机时两个 ID 都填主机 ID。用 `config preview --file draft.json` 查看关联影响，再用 `config apply --plan PLAN_ID` 提交，按当前删除权限执行或在桌面确认。删除服务配置会同步停止并删除属于这张卡的本地转发（L）。迁移旧工作区时，可在同一主机上按本地目标和唯一服务端口确认的旧 L 会写入对应卡片。旧 L 若仍被同一主机上的另一张卡明确引用，会保留到最后一张引用它的卡被删除。预览列出将删除的转发，以及会失去这些关联的其他服务。R/D 和无关的 L 规则保留。无法确定归属的旧 L 会保留，可在转发编辑器中选择所属服务，或按规则 ID 单独预览并确认删除。旧工作区首次迁移前会备份为同目录下的 `connections.pre-single-host-services.json`。正在执行的服务动作或服务终端需要先结束。
 - **授权**。顶栏的「Agent 活动」显示当前活动身份数，点击可逐项处理。常驻 toast 上也可直接选择「始终允许」「本次允许」或「拒绝」。划走提醒后，该项仍在顶栏列表。「始终允许」更新对应的权限设置，可从设置或对应主机修改。配对短码、未提交的预览及尚待批准的计划有效期为五分钟。审批过期后需重新申请。
 - **结果**。退出码 0 表示本次查询、预览或操作成功，2 表示操作尚在进行或等待桌面用户，1 表示失败、拒绝、取消或过期。用 `operation list` 找回自己的操作 ID，再用 `operation status ID` 立即查询。`operation wait ID` 和 `task wait TASK_ID ID` 默认最多等待 60 秒，可用 `--timeout 秒数` 指定正整数。到时仍在进行则返回最新状态、`waitTimedOut: true` 和退出码 2；可以继续用原 ID 查询。需要取消时另行执行 `operation cancel ID`。`stale_plan` 表示工作区或权限自预览后有变动，需要重新预览。普通操作的已完成回执在内存中保留最多五分钟。高频调用会优先淘汰最早的已完成回执，活动请求的配额单独计算。最近 64 次成功配置提交的回执按 Agent 保留，应用重启后仍可查询。
 - **配置范围**。草稿支持手动主机的连接资料与跳板、服务端口与检查、执行身份，以及 L/R/D 转发的启动与重连策略。凭证管理、Agent 默认账户、首次指纹信任和服务执行开关通过桌面控制。SSH 配置来源的连接资料仍由原文件维护。
 
 ### Agent 权限预设和审批
 
-在「设置 → Agent 访问」选中 Agent 后，分别设置软件配置和 SSH 操作的基础模式。
+在「设置 → Agent 访问」选中 Agent，即可更改「默认审批方式」。新 Agent 默认「仅高风险询问」。一次选择同时设置软件配置、SSH 和此电脑的默认审批方式，已单独设置的权限优先。三处分别配置或使用旧版策略时，首页显示「已分别设置」。CLI 的 `capabilities` 返回对应的 `defaultPreset`，分别设置时返回 `null`。
+
+需要为某个主机、账户或目录设置例外时，展开「高级」。在「SSH 操作权限 → 账户权限」选择主机和账户，可以调整账户准入、撤销记住的服务授权，或单独开启完全托管。开启托管前会显示实际账户和跳板路线。确认后，Agent 可以用该账户执行任意命令；显式操作规则继续生效。
 
 | 模式 | 行为 |
 | --- | --- |
@@ -181,7 +183,11 @@ oriassh --agent Codex capabilities HOST_ID --login LOGIN_ID
 oriassh --agent Codex exec HOST_ID --login LOGIN_ID -- uname -s
 ```
 
-`capabilities` 显示该 Agent 的软件配置、SSH 和本机策略。`software.configInventory` 和 `software.canvasInventory` 分别对应配置清单和画布清单。指定 `HOST_ID` 和可选的 `--login LOGIN_ID` 可查看生效权限、固定命令及服务动作例外。省略账户时使用该 Agent 在此主机的默认账户。需要操作批准、凭证或指纹时，可在桌面处理后沿用原操作 ID 继续。用户设为禁止的范围会直接拒绝。将身份的软件配置、SSH 默认或此电脑预设切到「逐项询问」或「只读访问」后，新身份须先经桌面批准。
+`capabilities` 显示该 Agent 的软件配置、SSH 和本机策略。`software.configInventory` 和 `software.canvasInventory` 分别对应配置清单和画布清单。指定 `HOST_ID` 和可选的 `--login LOGIN_ID` 可查看生效权限、固定命令及服务动作例外。
+
+省略账户时优先使用该 Agent 在此主机的默认账户。未设默认账户且只有一个可用于登录目标主机的账户时，自动使用它。有多个可用账户时，可用 `host logins HOST_ID` 查看 ID，再通过 `--login LOGIN_ID` 选择。`host logins` 的 `currentLoginId` 显示省略参数时会使用的账户，`defaultLoginId` 显示已设定的默认账户。主机列表中的 `accountSelectionRequired: true` 表示需要先选账户，再用 `capabilities HOST_ID --login LOGIN_ID` 查看该账户的权限。仅供跳板使用的账户不参与选择。
+
+需要操作批准、凭证或指纹时，可在桌面处理后沿用原操作 ID 继续。用户设为禁止的范围会直接拒绝。将身份的软件配置、SSH 默认或此电脑预设切到「逐项询问」或「只读访问」后，新身份须先经桌面批准。
 
 打开终端、操作文件、打开项目任务以及上传或下载时，可以在命令末尾加 `--login LOGIN_ID`。跨主机传输分别用 `--source-login LOGIN_ID` 和 `--target-login LOGIN_ID` 选择两端账户，并同时核对来源账户的「从主机下载」和目标账户的「上传到主机」。项目任务后续操作沿用打开时的账户。
 
@@ -216,7 +222,7 @@ oriassh --agent Codex exec local --cwd $project -- "$env:SystemRoot\System32\who
 | 身份与发现 | 使用名称接入、选择已有 profile、设置或清除自己的静态 SVG 图标，查看帮助、能力和可见资源 | 用户管理身份接入、能力开关和主机可见范围 |
 | 画布 | 用 `canvas list` 列出卡片和连线，查询和移动「此电脑」及已授权布局的主机卡片，查询、摆放或重置转发线两端的连接点 | 「始终允许整理画布」对同一 Agent 的所有已开放卡片和连接点生效，换卡片或坐标均可直接整理。视口缩放和平移由用户操作 |
 | 主机配置 | 添加已发现的主机、创建和编辑手动主机、配置连接地址和跳板、修改外观、申请删除；用 `host test` 测试已有 SSH 连接 | 连接变更、凭证输入和主机指纹由桌面复核 |
-| SSH 账户 | 用 `host logins` 列出允许使用的身份，在 `host test`、`exec` 或 `terminal open` 中通过 `--login` 选择身份 | 用户在桌面设置允许的身份和 Agent 默认账户 |
+| SSH 账户 | 用 `host logins` 列出允许使用的身份，在 `forward start`、`host test`、`exec` 或 `terminal open` 中通过 `--login` 选择身份 | 用户在桌面设置允许的身份和 Agent 默认账户 |
 | 服务 | 配置端口、协议、外观、已关联的 SSH 身份、自定义检查和服务动作。可运行已启用的命令与终端动作，或用 `service connect` 启动并连接 | 自定义探针和组合启动在桌面复核。服务执行开关仍由用户管理 |
 | 打开服务 | 诊断转发按钮，打开运行中转发的服务，或用 `service open ID --host HOST` 直接打开已保存的服务 | 按主机的「打开服务」权限执行。网页交给浏览器，VNC 在 OriaSSH 窗口中打开，数据库协议交给系统关联的客户端 |
 | 代理浏览器 | 用 `forward open-browser` 打开动态转发的空白代理窗口，用 `service open --browser` 打开已关联的服务 | 「打开代理浏览器」按 SSH 主机设置。Windows/macOS 支持已安装的 Edge、Chrome 和 Firefox |
@@ -272,11 +278,15 @@ oriassh --agent Codex host test HOST_ID --login LOGIN_ID
 oriassh --agent Codex exec HOST_ID --login LOGIN_ID -- uname -s
 ```
 
-账户允许名单和 Agent 默认账户由桌面用户编辑。目录和执行权限按实际 SSH 账户与路线核对。已打开的终端沿用会话实际登录的账户。服务若固定了执行账户，仍需核对该账户是否获准。
+账户允许名单和 Agent 默认账户由桌面用户编辑。目录和执行权限按实际 SSH 账户与路线核对。已打开的终端沿用会话实际登录的账户。`terminal last HOST_ID --login LOGIN_ID` 读取所选账户在当前标签页的最近一条已完成命令。
+
+`service run`（含 `exec HOST --service`）及 `service open ID --host HOST` 支持在末尾加 `--login LOGIN_ID`。服务固定了执行账户时，使用该账户并核对授权。`service connect ID --via FORWARD_ID --login LOGIN_ID` 为转发选择账户。服务未固定执行账户时，服务动作也使用此次指定的账户。打开已运行的转发时，沿用实际连接的账户。
 
 ### 通过 CLI 打开转发服务
 
-先用 `service list` 找到服务 ID 及它的 `forwardIds`，也可用 `forward list` 找到转发 ID。若用户找不到转发上的按钮，先运行 `forward status FORWARD_ID`。返回的 `openServiceButton` 包含 `visible`、`enabled`、`reason` 和 `hint`，可区分未设协议、转发未监听、配置待重连、R 转发只在远端回环监听，以及需使用代理浏览器的 D 转发。
+服务按主机添加。例如「打开 1034 的 VNC」，先在 `config list` 中找到 1034，再从 `hostId` 属于这台主机的服务中找到 VNC 卡片。其他主机上的同名卡片有各自的服务 ID。该卡只有一条匹配的本机回环 L 转发时，直接运行 `service open SERVICE_ID --start-forward`。同一卡片配置了多条转发时，从它的 `startForwardIds` 选择并传入 `--via FORWARD_ID`。查询配置使用软件清单权限，打开时按目标账户和路线审批。
+
+对已开放的主机，可用 `service list` 查看 `forwardIds` 和协议，也可用 `forward list` 查找转发。若要查看转发上的按钮为何不可用，运行 `forward status FORWARD_ID`。返回的 `openServiceButton` 包含 `visible`、`enabled`、`reason` 和 `hint`，可区分未设协议、转发未监听、配置待重连、R 转发只在远端回环监听，以及需使用代理浏览器的 D 转发。
 
 如果原因是 `service_protocol_required`，确认应用实际使用的协议，再用 `config preview --file -` 提交下列草稿，并用返回的 `planId` 传给 `config apply --plan PLAN_ID`。
 
@@ -286,20 +296,23 @@ oriassh --agent Codex exec HOST_ID --login LOGIN_ID -- uname -s
 
 L/R 转发的 `serviceProtocol` 可设为 `http`、`https` 或 `vnc`，设为 `null` 清除。只改协议无需重新连接。服务卡片自身的协议使用 `{"hostId":"HOST_ID","service":{"id":"SERVICE_ID","directProtocol":"https"}}`，支持 HTTP、HTTPS、VNC、PostgreSQL、MySQL、MongoDB、Redis 和 Redis TLS，设为 `null` 恢复自动选择。直接打开服务也需要填写服务端口。两项可各自修改。`config list` 会显示已保存的值。
 
-以 Gitea 为例，启动转发并等启动操作返回 `completed`，再打开页面。
+以 Gitea 为例，使用已保存的本机回环 L 转发时，可以在同一操作中等待监听就绪并打开页面。已有监听会直接复用。如果当前还没有主机访问权限，可先用 `config list` 查找保存的主机和服务 ID。
 
 ```sh
-oriassh --agent Codex forward start FORWARD_ID
-oriassh --agent Codex service open SERVICE_ID --via FORWARD_ID
+oriassh --agent Codex service open SERVICE_ID --via FORWARD_ID --start-forward
 ```
 
-服务只有一条可用的运行中转发时，可省略 `--via`。独立转发可用 `forward open FORWARD_ID`。地址和端口来自实际监听，自动分配的本机端口也可直接使用。VNC 服务使用同样的打开命令，认证和图形操作在 VNC 窗口内完成。
+使用 `--start-forward` 时，服务只有一条匹配的本机回环 L 转发即可省略 `--via`。可以再加 `--login LOGIN_ID` 指定本次使用的账户。单独启动转发时，同样可用 `oriassh --agent Codex forward start FORWARD_ID --login LOGIN_ID`。
 
-在「Agent 访问 → SSH主机权限 → 转发与服务」可设置「打开服务」。请求审批时会显示服务及其入口。若返回操作 ID，可用 `operation wait` 查看结果。`completed` 表示已交给浏览器或 OriaSSH 的 VNC 窗口，页面加载与 VNC 连接状态由对应界面显示。仅在远端回环监听的 R 转发没有可直达的服务入口。
+旧配置中的独立转发可用 `forward open FORWARD_ID`。地址和端口来自实际监听，自动分配的本机端口也可直接使用。VNC 服务使用同样的打开命令。对于已知用途是 VNC 的独立转发，即使未保存服务协议，也可在监听就绪后运行 `oriassh --agent Codex forward open FORWARD_ID --vnc`。它会在 OriaSSH 内置窗口打开本次连接，成功回执包含 `"client":"oriassh"`。认证和图形操作在该窗口内完成。
+
+`service list` 的 `openProtocolByHost` 显示每台主机上服务直连使用的协议。HTTP 和 HTTPS 使用默认浏览器，PostgreSQL、MySQL/MariaDB、MongoDB、Redis 和 Redis TLS 使用系统为对应协议注册的客户端。通过固定转发打开时，优先采用该转发已保存的协议。网页服务通过 SOCKS5 打开时，可用 `service open SERVICE_ID --via FORWARD_ID --browser firefox` 指定代理浏览器。
+
+首次打开已配置的服务时，审批卡显示主机、账户、打开方式及需要启动的转发。有多个可选账户时，在同一张卡中选择。「本次允许」仅对当前操作生效。默认策略下可用「允许并记住此主机和账户」记住同一 SSH 路线上已配置服务的打开权限，以及为这些服务启动必要的本机回环转发。其他命令和目录访问继续核对各自权限。可在「高级 → SSH 操作权限 → 账户权限」单独撤销服务授权。在「高级 → SSH 操作权限 → 转发与服务」可设置单项的「打开服务」。若返回操作 ID，可用 `operation wait` 查看结果。`completed` 表示打开请求已交给 OriaSSH 的 VNC 窗口、浏览器或相应协议的客户端。实际连接和认证状态由对应窗口显示。仅在远端回环监听的 R 转发没有可直达的服务入口。
 
 ### 通过 CLI 使用代理浏览器
 
-先启动 D 转发并等待其启动操作返回 `completed`。以下命令分别打开空白代理窗口和已关联服务的 HTTP 网页。要打开指定服务，先在桌面把该服务关联到 D 转发。
+先启动 D 转发并等待其启动操作返回 `completed`。以下命令分别打开空白代理窗口和已关联服务的 HTTP 或 HTTPS 网页。要打开指定服务，先在桌面把该服务关联到 D 转发。
 
 ```sh
 oriassh --agent Codex forward open-browser D_FORWARD_ID --browser chrome
@@ -359,7 +372,7 @@ oriassh --agent Codex canvas port reset HOST_ID RULE_ID host
 
 `oriassh config icons` 和 `oriassh host icons` 均可离线列出内置图标。也可使用 `{"kind":"emoji","value":"🖥️"}`。颜色采用 `#RRGGBB`。新建时会按名称、常用端口和资源类型补全外观，关联服务的新转发优先沿用服务外观。编辑时省略的字段保留原值，设为 `null` 可单独清除图标或颜色。
 
-服务动作按 ID 新增或替换，其他动作保留。命令正文支持多行脚本，`kind` 支持 start、stop、restart、status、logs 和 custom。新动作使用 `confirm: true`。删除使用 `"removeCommands": ["os"]`，桌面会列出待删除 ID。仍被服务控制配置引用的动作须先解除引用。共享服务需要在所有关联主机获得「服务配置」和「配置服务命令」权限。保存后可在服务编辑器查看，实际执行仍使用原有开关和授权。
+服务动作按 ID 新增或替换，其他动作保留。命令正文支持多行脚本，`kind` 支持 start、stop、restart、status、logs 和 custom。新动作使用 `confirm: true`。删除使用 `"removeCommands": ["os"]`，桌面会列出待删除 ID。仍被服务控制配置引用的动作须先解除引用。编辑服务动作需要在所属主机获得「服务配置」和「配置服务命令」权限。保存后可在服务编辑器查看，实际执行仍使用原有开关和授权。
 
 「Agent 活动」在顶栏直接显示当前操作，例如「正在读取文件」「正在启动转发」或「等待确认」。在主机上执行命令时显示该主机的图标，启动服务时显示该服务自己的图标和颜色。操作文字和进度随实际状态更新。点开后，标题旁的设置图标直接进入「Agent 访问」。每个活动中的 Agent 占一行，徽标显示身份数。CLI 接口开启时，所有命令都会报告公开的命令名称，包括帮助、离线模板、列表、预览、状态和等待。配对前使用通用 CLI 名称。关闭 CLI 进程会清除该调用，已提交并继续执行的后台操作按自身状态显示。创建主题、保存主机／服务／转发配置、执行命令、文件操作、传输和构建都显示在同一行。短命令返回后，顶栏显示操作结果（如「已获取转发列表」）6 秒。新操作会立即更新这一行，展开后可查看对应的 CLI 命令。该调用不计入运行数量。执行单次 SSH 命令会显示实际参数。在支持智能终端集成的交互 shell 中，顶栏可显示提示符后回显的命令，持续到远端返回提示符。OriaSSH 只能看到经过自身 CLI、终端和任务接口的操作。传输总量已知时显示百分比。同一身份并发时先显示需要你处理的请求，其余操作显示最近更新的一项。完成、取消或接管后自动切换到该身份的下一项，空闲时清除。已打开但空闲的目录或终端仍可从各自的入口管理。
 
@@ -475,7 +488,7 @@ oriassh --agent Codex transfer resume OPERATION_ID
 oriassh --agent Codex terminal close SESSION_ID
 ```
 
-`host test` 只完成 SSH 连接和登录核对，省略 `--login` 时使用当前默认身份。已有手动主机可在草稿中设置 `host.address`、`host.user`、`host.port` 和 `host.proxyJump`。跳板用逗号分隔的已保存主机 ID 按顺序配置，`null` 清除链路。新连接用新配置，原有转发在状态里提示配置已变更。
+`host test` 只完成 SSH 连接和登录核对，省略 `--login` 时使用 Agent 默认账户，未设默认时使用唯一可用的目标账户。已有手动主机可在草稿中设置 `host.address`、`host.user`、`host.port` 和 `host.proxyJump`。跳板用逗号分隔的已保存主机 ID 按顺序配置，`null` 清除链路。新连接用新配置，原有转发在状态里提示配置已变更。
 
 服务草稿的 `service.loginId` 选择该主机已关联的身份，`null` 跟随主机默认身份。`service.port` 与已关联的 L 目标端口和 R 监听端口一并保存。需要自定义检查时，用 `service.control` 提交完整的控制配置，字段包含 `statusProbe`、`healthProbe`、`startActionId`、`checkAfterActions` 和 `ttlSecs`。状态探针可引用非交互的状态动作，健康探针可配置命令、退出码和可重复等待策略。组合启动使用已保存、已启用的服务配置，按既有状态、启动、健康与连接流程执行。查看示例可运行 `oriassh help config`。
 
@@ -553,7 +566,7 @@ oriassh --profile dev file write <host-id> /srv/reports/result.bin --file ./resu
 
 ### 通过 CLI 使用共享终端
 
-用 `terminal sessions` 查看有权发现的标签、分栏、主机和 `sessionId`。指定 `sessionId` 加入已经打开的 SSH 分栏，也可在桌面分栏的右键菜单将会话交给 Agent。用 `terminal open HOST_ID` 打开 SSH 终端，可加 `--login LOGIN_ID` 指定账户。该命令只会复用同一账户、同一路线下已交给此 Agent 的分栏。命令获准并完成认证后，`ready` 回执返回分栏的 `sessionId`。
+用 `terminal sessions` 查看有权发现的标签、分栏、主机、SSH 账户 ID 和 `sessionId`。指定 `sessionId` 加入已经打开的 SSH 分栏，也可在桌面分栏的右键菜单将会话交给 Agent。用 `terminal open HOST_ID` 打开 SSH 终端，可加 `--login LOGIN_ID` 指定账户。该命令只会复用同一账户、同一路线下已交给此 Agent 的分栏。命令获准并完成认证后，`ready` 回执返回分栏的 `sessionId`。
 
 ```sh
 oriassh terminal sessions
@@ -635,7 +648,7 @@ SSH 地址右侧的停止按钮显示当前 Agent 名称。点击后撤销本轮
 
 目标主机不能直连、需要经过堡垒机时，先添加跳板主机，再在目标主机的 ProxyJump 路线中按顺序选择。每一跳使用自己的认证与指纹校验，转发目标仍由最终 SSH 服务端访问。
 
-从顶栏搜索定位主机，点击主机卡片的「… → 删除」，或选中一张 SSH 主机卡片后按 Backspace 或 Delete。确认框会列出随主机删除的转发和专属服务，以及将解除关联的共享服务。共享服务仍可在其他关联主机使用。被其他已添加主机用作跳板的主机，需要先修改相关路线，进行中的主机测试也需先停止。若该主机或跳板有活动终端、传输或远程任务，可取消删除，或选择「停止服务并删除」。顶栏的撤销按钮和空白处右键菜单可恢复主机、转发和服务关联。删除配置来源主机只移除应用内记录，SSH 配置文件仍由系统管理。
+从顶栏搜索定位主机，点击主机卡片的「… → 删除」，或选中一张 SSH 主机卡片后按 Backspace 或 Delete。确认框会列出随这台主机删除的服务和转发。被其他已添加主机用作跳板的主机，需要先修改相关路线，进行中的主机测试也需先停止。若该主机或跳板有活动终端、传输或远程任务，可取消删除，或选择「停止服务并删除」。顶栏的撤销按钮和空白处右键菜单可恢复主机、转发和服务关联。删除配置来源主机只移除应用内记录，SSH 配置文件仍由系统管理。
 
 需要添加相似主机时，可从 SSH 配置主机卡片的「…」菜单选择「创建副本」。副本保留可编辑的连接设置，凭证从凭证库重新选择。可以添加多条凭证并设定默认项，保存后创建为独立的主机。
 
@@ -666,7 +679,7 @@ L 和 D 的本机端口默认由系统在启动时分配。监听成功后，在
 
 ## 场景一：访问服务器上的网页或数据库（L）
 
-假设 SSH 主机上的网页后台只监听 `127.0.0.1:3000`，希望从此电脑的浏览器访问。
+假设 SSH 主机上的网页后台只监听 `127.0.0.1:3000`，希望从此电脑的浏览器访问。先在该主机上添加端口为 `3000` 的网页服务，连接服务与「此电脑」以创建 L 转发。
 
 | 转发字段                      | 填写内容                      |
 | ----------------------------- | ----------------------------- |
@@ -940,7 +953,7 @@ http://127.0.0.1:9000
 
 使用 TigerVNC 模板时，点击服务卡上的「检查状态」可读取当前 SSH 账号的会话列表。卡片按配置的显示编号（例如 `:1`）和可用的 RFB 端口信息匹配会话。匹配后显示「运行中」并提供「停止」，列表为空或目标会话已失效时显示「已停止」。状态未知时仍可直接启动。检查失败后可以重新检查或查看命令输出。已有模板中保存的 `vncserver -list` 状态命令也支持此操作。
 
-1. 创建 L 转发，目标填写从 SSH 主机可达的 VNC 地址和端口（例如 `127.0.0.1:5900`），将服务协议设为 VNC，再启动转发。
+1. 在 SSH 主机上添加 VNC 服务，填写远程桌面端口（例如 `5900`），协议选 VNC。连接该服务与「此电脑」创建 L 转发，确认目标地址可从 SSH 主机访问，再启动转发。
 2. 规则进入「监听中」后点击「打开服务」，选择「此应用 VNC」。点击「此次」仅用于本次，点击「总是」保存选择。也可以选择「系统默认 VNC」。以后可在「设置 → 连接 → VNC」更改客户端选择。
 3. 在 VNC 窗口中按服务器要求输入密码。勾选「记住密码」后，同一转发重新分配本地端口时仍可读取系统凭据库中的密码。有关联服务时，弹窗优先显示有效的 TigerVNC 会话检查对应的用户，其次使用服务配置的 SSH 用户。转发账号可在转发详情查看。通过主机上的服务直连时，显示该服务配置关联的 SSH 用户。连接后，将指针移到窗口顶部展开工具栏，可切换全屏、调整缩放、选择画质或流畅模式，也可打开 SSH 终端和文件传输。面板中的 SSH 主机按各自的认证设置连接。
 
@@ -1050,7 +1063,7 @@ SSH 共享登录资料包含用户名、别名和认证方式。密码、私钥�
 ### 导入配置
 
 1. 点击「导入配置」并选择或拖入文件。支持 v1、v2、v3。每个配置包最多 2 MiB、500 台主机、1000 条转发和 256 个服务。
-2. 核对主机、跳板、监听冲突和缺失的认证资料。v3 可直接勾选独立主机。所选服务或转发需要的主机以依赖形式显示。服务脚本可展开查看，每个服务都需明确选择。
+2. 核对主机、跳板、监听冲突和缺失的认证资料。v3 可直接勾选独立主机。所选服务或转发需要的主机以依赖形式显示。服务脚本可展开查看，每个包含命令的服务都需明确选择。如果只选择 L 转发，预览会列出为它新建的同名服务卡。新卡属于转发所在的主机，沿用端口和协议，命令为空。
 3. 主机可以作为副本新增，也可以复用已添加的主机。复用 v3 主机时，为选中服务显式引用的账号选择对应的本机登录资料。转发直接使用目标主机的当前凭证。配置来源主机新增时作为手动副本。若旧包中的转发原来随连接执行远程命令，核对后可选择仅导入转发。
 4. 核对将新增的对象数量并确认导入。新增对象使用新 ID，同名对象自动编号。配置发生变化时，重新打开文件核对。
 

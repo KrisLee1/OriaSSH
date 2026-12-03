@@ -34,7 +34,7 @@ export function HostDeleteDialog({
       items: services.filter((service) => service.remove),
     },
     {
-      key: "detachHostServices",
+      key: "servicesLosingForwards",
       items: services.filter((service) => !service.remove),
     },
   ];

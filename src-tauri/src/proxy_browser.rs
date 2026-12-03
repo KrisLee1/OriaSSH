@@ -24,10 +24,11 @@ impl Browser {
 pub(crate) fn service_url(
     rule: &Rule,
     service: &crate::commands::Service,
+    rules: &[Rule],
 ) -> Result<String, String> {
     if rule.kind != ForwardKind::D
         || !service.rule_ids.contains(&rule.id)
-        || !service.host_ids.contains(&rule.host_id)
+        || service.owner_host() != Some(rule.host_id.as_str())
     {
         return Err("serviceUnbound".into());
     }
@@ -35,8 +36,8 @@ pub(crate) fn service_url(
         .port
         .filter(|port| *port != 0)
         .ok_or("servicePort")?;
-    let scheme = match service.direct_protocol {
-        None | Some(crate::service::DirectProtocol::Http) => "http",
+    let scheme = match crate::service::direct_protocol(service, rules, &rule.host_id) {
+        Some(crate::service::DirectProtocol::Http) => "http",
         Some(crate::service::DirectProtocol::Https) => "https",
         _ => return Err("serviceProxyWebOnly".into()),
     };
@@ -254,13 +255,26 @@ pub fn launch(
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    let mut child = command
-        .spawn()
-        .map_err(|_| crate::native_message::plain("proxyBrowserFailed"))?;
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    Ok(())
+    #[cfg(target_os = "macos")]
+    {
+        // The launcher exits when Launch Services accepts the browser and its arguments.
+        command
+            .status()
+            .ok()
+            .filter(|status| status.success())
+            .map(|_| ())
+            .ok_or_else(|| crate::native_message::plain("proxyBrowserFailed"))
+    }
+    #[cfg(windows)]
+    {
+        let mut child = command
+            .spawn()
+            .map_err(|_| crate::native_message::plain("proxyBrowserFailed"))?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
+    }
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]

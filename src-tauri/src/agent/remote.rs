@@ -4,6 +4,7 @@ mod oneshot;
 pub(super) mod open_service;
 pub(crate) mod project;
 pub(crate) mod pty;
+pub(super) mod service_access;
 mod transfer;
 mod write;
 use crate::{
@@ -103,11 +104,39 @@ pub(super) fn service_policy_revision(service: &crate::commands::Service) -> Str
     ))
 }
 
+// A connected service may run commands with its pinned account and forward with a different account.
+fn service_login<'a>(
+    service: &'a crate::commands::Service,
+    host: &str,
+    requested: Option<&'a String>,
+    connecting: bool,
+) -> Result<Option<&'a String>, String> {
+    let pinned = service.login_by_host.get(host);
+    if !connecting
+        && pinned
+            .zip(requested)
+            .is_some_and(|(fixed, selected)| fixed != selected)
+    {
+        return Err("service_account_mismatch".into());
+    }
+    Ok(pinned.or(requested))
+}
+
 pub(super) fn service_action_revision(service_revision: &str, route: &str) -> String {
     digest(&(service_revision, route))
 }
 
 pub(super) fn resolved_route(
+    agent: &Agent,
+    hosts: &[Host],
+    endpoint: &Host,
+) -> Result<Vec<Host>, String> {
+    let route = selected_login_route(agent, hosts, endpoint)?;
+    agent.validate_route_accounts(&route)?;
+    Ok(route)
+}
+
+pub(super) fn selected_login_route(
     agent: &Agent,
     hosts: &[Host],
     endpoint: &Host,
@@ -122,7 +151,6 @@ pub(super) fn resolved_route(
     if route.iter().any(|host| !host.diagnostics.is_empty()) {
         return Err("route_unavailable".into());
     }
-    agent.validate_route_accounts(&route)?;
     Ok(route)
 }
 
@@ -138,6 +166,15 @@ fn approved_route(agent: &Agent, route: &[Host], cap: Capability) -> bool {
     route.last().is_some_and(|host| {
         if !agent.managed_policy() {
             return agent.capability_route_matches(&host.id, cap, route);
+        }
+        if agent
+            .account_policies
+            .get(&host.id)
+            .and_then(|scope| scope.accounts.get(&host.login_id()))
+            .and_then(|account| account.managed_route.as_ref())
+            .is_some_and(|approved| approved == &crate::service_control::identity(route))
+        {
+            return true;
         }
         agent.account_grant(host).is_some_and(|grant| {
             grant
@@ -280,16 +317,27 @@ pub(super) enum Target {
     },
     Forward {
         id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        login: Option<String>,
     },
     Service {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        login: Option<String>,
         id: String,
         host: String,
         action: String,
         via: Option<String>,
     },
     DirectService {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        login: Option<String>,
         id: String,
         host: String,
+    },
+    StartOpen {
+        service: String,
+        forward: String,
+        login: Option<String>,
     },
     OpenService(open_service::Endpoint),
 }
@@ -354,7 +402,10 @@ impl Target {
                 target_login,
                 ..
             } if target_host == host_id => target_login.as_deref(),
-            Self::Service { id, host, .. } | Self::DirectService { id, host }
+            Self::Service {
+                id, host, login, ..
+            }
+            | Self::DirectService { id, host, login }
                 if host == host_id =>
             {
                 cfg.services
@@ -362,7 +413,18 @@ impl Target {
                     .find(|service| &service.id == id)?
                     .login_by_host
                     .get(host)
+                    .or(login.as_ref())
                     .map(String::as_str)
+            }
+            Self::Forward { id, login }
+            | Self::StartOpen {
+                forward: id, login, ..
+            } if cfg
+                .rules
+                .iter()
+                .any(|r| &r.id == id && r.host_id == host_id) =>
+            {
+                login.as_deref()
             }
             Self::OpenService(endpoint) => endpoint.login.as_deref(),
             _ => None,
@@ -404,7 +466,8 @@ impl Target {
                 target_host,
                 ..
             } => vec![source_host, target_host],
-            Self::Forward { id }
+            Self::Forward { id, .. }
+            | Self::StartOpen { forward: id, .. }
             | Self::OpenService(open_service::Endpoint { forward: id, .. }) => cfg
                 .rules
                 .iter()
@@ -905,7 +968,7 @@ impl Target {
                     login.as_ref(),
                 )
             }
-            Self::Forward { id } => {
+            Self::Forward { id, login } => {
                 let r = config
                     .rules
                     .iter()
@@ -918,7 +981,7 @@ impl Target {
                     digest(r),
                     Some(r.clone()),
                     json!({"name":r.name,"kind":r.kind,"bindAddress":r.bind_address,"bindPort":r.bind_port,"targetHost":r.target_host,"targetPort":r.target_port}),
-                    None,
+                    login.as_ref(),
                 )
             }
             Self::Service {
@@ -926,11 +989,14 @@ impl Target {
                 host,
                 action,
                 via,
+                login,
             } => {
                 let s = config
                     .services
                     .iter()
-                    .find(|s| s.id == *id && s.execution_enabled && s.host_ids.contains(host))
+                    .find(|s| {
+                        s.id == *id && s.execution_enabled && s.owner_host() == Some(host.as_str())
+                    })
                     .ok_or("denied")?;
                 let mut command = None;
                 let mut workflow = None;
@@ -958,7 +1024,7 @@ impl Target {
                     {
                         return Err("service_workflow_unconfigured".into());
                     }
-                    let endpoint = agent.resolve_login(profile, None)?;
+                    let endpoint = agent.resolve_login(profile, login.as_deref())?;
                     related_mode = agent.ssh_mode_for(&endpoint, forward_capability(r));
                     source_route = resolved_route(agent, hosts, &endpoint)?;
                     workflow_rule = Some(r);
@@ -1023,18 +1089,18 @@ impl Target {
                     revision,
                     None,
                     detail,
-                    s.login_by_host.get(host),
+                    service_login(s, host, login.as_ref(), via.is_some())?,
                 )
             }
-            Self::DirectService { id, host } => {
+            Self::DirectService { id, host, login } => {
                 let service = config
                     .services
                     .iter()
-                    .find(|s| s.id == *id && s.host_ids.contains(host))
+                    .find(|s| s.id == *id && s.owner_host() == Some(host.as_str()))
                     .ok_or("denied")?;
                 let profile = hosts.iter().find(|h| h.id == *host).ok_or("denied")?;
-                let protocol =
-                    open_service::infer_protocol(service).ok_or("service_protocol_required")?;
+                let protocol = crate::service::direct_protocol(service, &config.rules, host)
+                    .ok_or("service_protocol_required")?;
                 let url = crate::service::host_service_url(profile, service.port, protocol)?;
                 (
                     host,
@@ -1042,7 +1108,26 @@ impl Target {
                     service.revision.clone(),
                     None,
                     json!({"name":service.name,"serviceId":id,"serviceUrl":url,"protocol":protocol}),
-                    service.login_by_host.get(host),
+                    service_login(service, host, login.as_ref(), false)?,
+                )
+            }
+            Self::StartOpen {
+                service,
+                forward,
+                login,
+            } => {
+                let (rule, profile, protocol) =
+                    open_service::start_resources(config, hosts, service, forward)?;
+                (
+                    &rule.host_id,
+                    Capability::OpenService,
+                    digest(&(rule, profile, protocol)),
+                    Some(rule.clone()),
+                    json!({"name":profile.name, "serviceId":service, "forwardId":forward, "forwardName":rule.name,
+                        "startForward":true,"kind":rule.kind,"bindAddress":rule.bind_address,
+                        "bindPort":rule.bind_port,"targetHost":rule.target_host,"targetPort":rule.target_port,
+                        "protocol":protocol,"client":protocol.agent_client()}),
+                    login.as_ref(),
                 )
             }
             Self::OpenService(endpoint) => {
@@ -1099,6 +1184,9 @@ impl Target {
         } else {
             agent.ssh_mode_for(&h, cap)
         };
+        if matches!(self, Self::StartOpen { .. }) {
+            related_mode = agent.ssh_mode_for(&h, Capability::RunLocal);
+        }
         if let Some(fixed) = fixed_mode {
             mode = mode.min(fixed);
         }
@@ -1228,7 +1316,11 @@ impl Target {
             && !review
             && mode == Mode::Allow
             && agent.host_visibility(&h) != Mode::Deny
-            && matches!(self, Self::Forward { .. } | Self::OpenService(_));
+            && related_mode == Mode::Allow
+            && matches!(
+                self,
+                Self::Forward { .. } | Self::StartOpen { .. } | Self::OpenService(_)
+            );
         let allowed = mode.min(related_mode) == Mode::Allow;
         let directory_granted = match self {
             Self::Project { spec, .. } => Some(spec.preapproved(agent, hosts, &h)),
@@ -1257,6 +1349,11 @@ impl Target {
                         || approved_route(agent, &route, Capability::TerminalSend));
             }
         }
+        if matches!(self, Self::StartOpen { .. }) {
+            automatic &= agent.may_run_automatically(&h, Capability::RunLocal)
+                && approved_route(agent, &route, Capability::RunLocal);
+        }
+        automatic |= !review && service_access::remembered(self, config, agent, &route);
         if matches!(self, Self::Pty { .. })
             && h.unsupported_session_options.iter().any(|o| o != "SendEnv")
         {
@@ -1338,6 +1435,7 @@ impl Target {
 
 #[derive(Clone)]
 pub(in crate::app) struct Scope {
+    service_once: Option<service_access::OnceAccount>,
     task: Option<std::sync::Weak<project::Task>>,
     automatic: bool,
     review: bool,
@@ -1355,7 +1453,9 @@ impl Scope {
         match &self.target {
             Target::Forward { .. } => "forward",
             Target::Service { .. } => "service",
-            Target::OpenService(_) | Target::DirectService { .. } => "open",
+            Target::StartOpen { .. } | Target::OpenService(_) | Target::DirectService { .. } => {
+                "open"
+            }
             Target::Project { .. } => "task",
             Target::Pty { .. }
             | Target::PtyInput { .. }
@@ -1454,7 +1554,7 @@ impl Scope {
                 }
             }
         }
-        self.target.resolve(c, hosts, owner).is_ok_and(|r| {
+        self.resolve(c, hosts, owner).is_ok_and(|r| {
             r.key == self.key
                 && r.policy_key == self.policy_key
                 && r.review == self.review
@@ -1492,7 +1592,7 @@ impl Lease {
         if !self.scope.valid(&config, &hosts, &self.owner) {
             return Err("denied".into());
         }
-        let resolved = self.scope.target.resolve(&config, &hosts, &self.owner)?;
+        let resolved = self.scope.resolve(&config, &hosts, &self.owner)?;
         Ok((resolved.route, resolved.source_route))
     }
     pub(in crate::app) fn persistent_forward(&self) -> Self {
@@ -1577,7 +1677,7 @@ impl Job {
             && !self.scope.review
             && self.phase == "completed"
             && self.consent_policy == policy_key
-            && matches!(&self.scope.target, Target::Forward {id} if id == &endpoint.forward)
+            && matches!(&self.scope.target, Target::Forward {id, ..} if id == &endpoint.forward)
             && self.scope.route_identity == route
             && self.scope.valid(c, hosts, owner)
             && self
@@ -1635,11 +1735,12 @@ impl Job {
         // Derived from the resolved operation, independently of its display name or SSH login.
         let (kind, id) = match &self.scope.target {
             Target::Service { id, .. } | Target::DirectService { id, .. } => ("service", id),
+            Target::StartOpen { service, .. } => ("service", service),
             Target::OpenService(endpoint) => match &endpoint.service {
                 Some(id) => ("service", id),
                 None => ("forward", &endpoint.forward),
             },
-            Target::Forward { id } => ("forward", id),
+            Target::Forward { id, .. } => ("forward", id),
             Target::DesktopCommand { host, .. }
             | Target::Exec { host, .. }
             | Target::HostTest { host, .. }
@@ -1748,7 +1849,7 @@ impl Job {
         decision: Decision,
     ) -> Result<(), String> {
         let hosts = state.configured_hosts(c);
-        let resolved = self.scope.target.resolve(c, &hosts, owner)?;
+        let resolved = self.scope.resolve(c, &hosts, owner)?;
         if !self.scope.valid(c, &hosts, owner) || resolved.key != self.scope.key {
             return Err("scope_changed".into());
         }
@@ -1826,7 +1927,7 @@ impl Job {
                     true,
                 )?;
             }
-            if !self.scope.target.resolve(&next, &hosts, owner)?.automatic {
+            if !self.scope.resolve(&next, &hosts, owner)?.automatic {
                 return Err("scope_changed".into());
             }
             next.agent_access.revision += 1;
@@ -1886,7 +1987,7 @@ impl Job {
                 }
             }
             // A capability setting must not bypass per-directory or multi-host limits.
-            if !self.scope.target.resolve(&next, &hosts, owner)?.automatic {
+            if !self.scope.resolve(&next, &hosts, owner)?.automatic {
                 return Err("scope_changed".into());
             }
             next.agent_access.revision += 1;
@@ -1900,7 +2001,7 @@ impl Job {
             }
         }
         if managed_policy && always {
-            self.scope.policy_key = self.scope.target.resolve(c, &hosts, owner)?.policy_key;
+            self.scope.policy_key = self.scope.resolve(c, &hosts, owner)?.policy_key;
         }
         self.consent_policy = c.agent_access.agents[owner]
             .host_policy_key(&resolved.route.last().ok_or("unknown_host")?.id);
@@ -1914,8 +2015,9 @@ pub(super) fn start_forward(
     cfg: &Config,
     hosts: &[Host],
     id: String,
+    login: Option<String>,
 ) -> Result<Value, String> {
-    let target = Target::Forward { id: id.clone() };
+    let use_legacy_host_request = login.is_none();
     let agent = &cfg.agent_access.agents[owner];
     let rule = cfg.rules.iter().find(|r| r.id == id).ok_or("denied")?;
     let host = hosts
@@ -1924,7 +2026,9 @@ pub(super) fn start_forward(
         .ok_or("denied")?;
     let needs_host =
         agent.host_visibility(host) == Mode::Ask && !req.can_disclose(owner, agent, host);
-    if !agent.managed_policy()
+    let target = Target::Forward { id, login };
+    if use_legacy_host_request
+        && !agent.managed_policy()
         && agent.routine_preset()
         && agent.host_visibility(host) != Mode::Deny
         && needs_host
@@ -1953,20 +2057,23 @@ pub(super) fn request(
     hosts: &[Host],
     target: Target,
 ) -> Result<Value, String> {
+    if let Some(reply) = service_access::request(req, owner, c, hosts, &target)? {
+        return Ok(reply);
+    }
     if let Target::Service { id, host, .. } = &target {
         let agent = &c.agent_access.agents[owner];
         if hosts
             .iter()
-            .any(|h| h.id == *host && agent.ssh_mode(h, Capability::RunService) != Mode::Deny)
-            && c.services.iter().any(|s| {
-                s.id == *id
-                    && !s.execution_enabled
-                    && s.host_ids.contains(host)
-                    && s.host_ids.iter().all(|id| {
-                        hosts.iter().any(|h| {
-                            h.id == *id && managed(c, h) && req.can_disclose(owner, agent, h)
-                        })
+            .filter(|h| h.id == *host && managed(c, h) && req.can_disclose(owner, agent, h))
+            .any(|h| {
+                agent
+                    .resolve_login(h, target.account_for_host(c, host))
+                    .is_ok_and(|endpoint| {
+                        agent.ssh_mode_for(&endpoint, Capability::RunService) != Mode::Deny
                     })
+            })
+            && c.services.iter().any(|s| {
+                s.id == *id && !s.execution_enabled && s.owner_host() == Some(host.as_str())
             })
         {
             return Err("service_disabled".into());
@@ -2139,6 +2246,7 @@ pub(super) fn request_with_id(
     let job = Job {
         capability: r.cap,
         scope: Scope {
+            service_once: None,
             task,
             automatic: approved && r.automatic,
             review: r.review,
@@ -2197,7 +2305,7 @@ pub(super) fn cancel_pending_forward(
             entry.owner == owner
                 && job.phase != "completed"
                 && matches!(&job.scope.target,
-                    Target::Forward { id } | Target::Service { via: Some(id), .. } if id == rule)
+                    Target::Forward { id, .. } | Target::StartOpen {forward:id,..} | Target::Service { via: Some(id), .. } if id == rule)
         })
         .max_by_key(|(_, entry)| entry.when)
         .ok_or("unknown_operation")?;
@@ -2375,7 +2483,6 @@ async fn attempt(
         let c = state.config.lock().unwrap();
         lease
             .scope
-            .target
             .resolve(&c, &state.configured_hosts(&c), &lease.owner)
     };
     let Ok(r) = resolved else {
@@ -2435,7 +2542,7 @@ async fn attempt(
             .await;
         return;
     }
-    if let Target::DirectService { id, host } = &lease.scope.target {
+    if let Target::DirectService { id, host, .. } = &lease.scope.target {
         let detail = &r.summary["runtime"]["resource"];
         let result = {
             let _launch = state.workers.lock().await;
@@ -2454,18 +2561,19 @@ async fn attempt(
                             protocol,
                             true,
                         )
+                        .map(|_| protocol)
                     })
             } else {
                 Err("denied".into())
             }
         };
         match result {
-            Ok(()) => finish(
+            Ok(protocol) => finish(
                 &state,
                 &app,
                 &lease,
                 "completed",
-                json!({"serviceId":id,"hostId":host,"url":detail["serviceUrl"]}),
+                json!({"serviceId":id,"hostId":host,"url":detail["serviceUrl"],"protocol":protocol,"client":protocol.agent_client()}),
             ),
             Err(_) => finish(
                 &state,
@@ -2538,7 +2646,7 @@ async fn attempt(
         | Target::DirectService { .. } => {
             unreachable!()
         }
-        Target::Forward { .. } => {
+        Target::Forward { .. } | Target::StartOpen { .. } => {
             let rule = r.rule.clone().unwrap();
             let credentials = LoginCredentials {
                 secret: secrets.remove(&rule.host_id).unwrap_or_default().into(),
@@ -2566,6 +2674,7 @@ async fn attempt(
             host,
             action,
             via,
+            ..
         } => {
             let operation = match (via.is_some(), action.as_str()) {
                 (true, _) => Operation::Connect,
@@ -2623,6 +2732,7 @@ async fn monitor(
     let remote_bind = r.rule.as_ref().filter(|rule| rule.kind == ForwardKind::R);
     let mut verified = None;
     let mut established = false;
+    let mut opening_receipt = None;
     let started = Instant::now();
     loop {
         if lease.cancel.is_cancelled() {
@@ -2656,15 +2766,36 @@ async fn monitor(
                         let port = rt
                             .bound_port
                             .or_else(|| remote_bind.map(|rule| rule.bind_port));
+                        let result = if let Target::StartOpen { service, .. } = &lease.scope.target
+                        {
+                            if let Some(previous) = &opening_receipt {
+                                Value::clone(previous)
+                            } else {
+                                match open_service::open_started_service(
+                                    &state,
+                                    &app,
+                                    &lease,
+                                    service,
+                                    r.rule.as_ref().unwrap(),
+                                    &rt.run_id,
+                                )
+                                .await
+                                {
+                                    Ok(result) => {
+                                        opening_receipt = Some(result.clone());
+                                        result
+                                    }
+                                    Err(code) => {
+                                        finish(&state, &app, &lease, "error", json!({"code":code}));
+                                        return;
+                                    }
+                                }
+                            }
+                        } else {
+                            json!({"ruleId":resource,"address":address,"port":port,"targetHealth":rt.target_health})
+                        };
                         established = true;
-                        update(
-                            &state,
-                            &app,
-                            &lease,
-                            "completed",
-                            json!({"ruleId":resource,"address":address,"port":port,"targetHealth":rt.target_health}),
-                            None,
-                        );
+                        update(&state, &app, &lease, "completed", result, None);
                     }
                     "failed" | "needs-attention"
                         if rt.error_kind == Some(FailureKind::Authentication) && !established =>

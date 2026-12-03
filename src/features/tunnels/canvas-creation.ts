@@ -1,12 +1,14 @@
 import { Position } from "@xyflow/react";
 import type { Host, RemoteService, Rule } from "@/types";
 import { emptyRule } from "./rule-model";
+import { serviceHostId } from "@/features/commands/service-target";
 import { directProtocol } from "@/features/commands/direct-protocol";
 
 export type CanvasPoint = { x: number; y: number };
 
 export function serviceLocalForward(hostId: string, service: RemoteService, rules: Rule[]): Rule | undefined {
   const { port } = service;
+  if (serviceHostId(service, { rules }) !== hostId) return;
   if (!port || !Number.isInteger(port) || port < 1 || port > 65535) return;
   const targets = new Set(rules.filter(rule =>
     rule.hostId === hostId && rule.kind === "L" && service.ruleIds.includes(rule.id),
@@ -29,17 +31,12 @@ export function hostForwardDraft(hostId: string, kind: "R" | "D"): Rule {
 }
 
 export function localForwardServiceIds(host: Host, rules: Rule[], services: RemoteService[]) {
-  const linked = new Map(services.flatMap(service => service.ruleIds.map(id => [id, service.id] as const)));
-  const localAddresses = new Set([host.address.toLowerCase(), "localhost", "127.0.0.1", "::1"]);
+  const localIds = new Set(rules.filter(rule => rule.kind === "L" && rule.hostId === host.id).map(rule => rule.id));
   const matches = new Map<string, string>();
-  for (const rule of rules) {
-    if (rule.kind !== "L") continue;
-    const explicit = linked.get(rule.id);
-    if (explicit) {
-      matches.set(rule.id, explicit);
-    } else if (localAddresses.has(rule.targetHost.toLowerCase())) {
-      const candidates = services.filter(service => service.port === rule.targetPort);
-      if (candidates.length === 1) matches.set(rule.id, candidates[0].id);
+  for (const service of services) {
+    if (serviceHostId(service, { rules }) !== host.id) continue;
+    for (const id of service.ruleIds) {
+      if (localIds.has(id)) matches.set(id, service.id);
     }
   }
   return matches;

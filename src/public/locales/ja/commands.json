@@ -13,7 +13,7 @@
   "delete": "削除",
   "execute": "実行",
   "executeHint": "実行前にホストとスクリプトを確認してください。",
-  "deleteHint": "設定を削除すると関連するローカル転送も停止して削除されます。リモートサービスは動作を続けます。",
+  "deleteHint": "リモートサービスは引き続き動作します。",
   "deletedLocalForwards": "停止して削除するローカル転送",
   "unlinkedServices": "リンクが解除される他のサービス",
   "retryAuth": "認証情報を入力して再試行",
@@ -126,8 +126,8 @@
     "servicePackageLimit": "サイズまたは件数の上限を超えています。",
     "templateInvalid": "サービスまたはコンテナー名が無効です。",
     "templateUnsupported": "未対応のテンプレートです。",
-    "serviceTargetRequired": "関連する転送を選択",
-    "serviceUnbound": "関連する転送なし",
+    "serviceTargetRequired": "このサービスのホストまたは関連する転送を選択してください。",
+    "serviceUnbound": "選択した対象はこのサービスに関連付けられていません。",
     "terminalRequired": "対応する実行方法を選んでください。"
   },
   "service": {
@@ -243,6 +243,10 @@
   },
   "services": "サービス",
   "editService": "サービスを編集",
+  "forwardOwner": "所属サービス",
+  "standaloneForward": "独立した転送",
+  "chooseForwardOwner": "サービスを選択",
+  "forwardOwnerRequiresPort": "ローカル転送を作成するには、このホストにポートを設定したサービスを追加してください。",
   "associatedServices": "関連サービス",
   "selectServices": "サービスを選択…",
   "noServices": "このホストにサービスはありません。ホストカードから追加できます。",
@@ -267,9 +271,8 @@
   "serviceColor": "サービスの色",
   "serviceIcon": "サービスのアイコン",
   "serviceIcons": "サービス",
-  "serviceTargetRequired": "関連する転送を選択",
-  "serviceUnbound": "関連する転送なし",
-  "boundTargetHint": "実行ホストは関連する転送に従います。",
+  "serviceTargetRequired": "このサービスのホストまたは関連する転送を選択してください。",
+  "serviceUnbound": "選択した対象はこのサービスに関連付けられていません。",
   "commandCount": "{{count}} 個のコマンド",
   "batch": {
     "deleteTitle": "{{count}} 件のサービスを削除"

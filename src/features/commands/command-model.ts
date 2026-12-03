@@ -1,3 +1,4 @@
+import { serviceHostId } from "./service-target";
 import type {
   CommandEvent,
   CommandRun,
@@ -46,7 +47,7 @@ export function serviceForwardReachableAt(
     (item) =>
       item.id === run.serviceId && item.revision === run.serviceRevision,
   );
-  if (!data || !service) return undefined;
+  if (!data || !service || serviceHostId(service, data) !== run.hostId) return undefined;
   let latest: number | undefined;
   for (const rule of data.rules) {
     if (
@@ -115,12 +116,12 @@ export function changeActionKind(
     confirm: ["stop", "restart", "custom"].includes(kind),
   };
 }
-export function newService(_hostId: string, ruleId?: string): RemoteService {
+export function newService(hostId: string, ruleId?: string): RemoteService {
   return {
     id: "",
     name: "",
     executionHostId: "",
-    hostIds: _hostId ? [_hostId] : [],
+    hostIds: hostId ? [hostId] : [],
     port: null,
     category: "other",
     ruleIds: ruleId ? [ruleId] : [],

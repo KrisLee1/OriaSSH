@@ -74,6 +74,8 @@ async function panel(hosts = false) {
     );
   if (!visibleEditor()) await clickText("[data-agent-id] button", "alpha");
   const editor = await until(visibleEditor, "agent editor");
+  const advanced = editor.querySelector("[data-advanced-permissions]");
+  if (advanced && !advanced.open) advanced.querySelector("summary").click();
   if (hosts) {
     await clickText('[role="tab"]', "SSH 操作权限", editor);
     await clickText('[role="tab"]', "主机权限", editor);
@@ -212,6 +214,7 @@ async function verifyWelcome() {
 }
 async function run() {
   if (!window.__TAURI_INTERNALS__) return;
+  if (serviceOpenQA && location.hash.startsWith("#vnc")) return;
   if (welcomeQA) return verifyWelcome();
   if (
     localStorage.getItem("oria-tunnel.initial-preferences.v1") !==
@@ -221,6 +224,44 @@ async function run() {
     localStorage.setItem("oria-tunnel-language", "zh-CN");
     localStorage.setItem("oria-tunnel.initial-preferences.v1", "completed");
     location.reload();
+    return;
+  }
+  if (serviceOpenQA) {
+    const { id } = await report("serviceOpenRequest");
+    const pending = async () => (await snap()).pending.find(r => r.id === id);
+    const review = await until(async () => (await pending())?.candidates, "first service approval");
+    if (review.length !== 1 || review[0].id !== "qa-host") throw Error("Unexpected service approval scope");
+    await toastAction("核对服务访问");
+    const dialog = await until(hasModal, "saved service approval");
+    for (const detail of ["QA VNC", "QA local viewer", "OriaSSH VNC", "tester"]) {
+      if (!dialog.textContent.includes(detail)) throw Error("Missing service approval detail " + detail);
+    }
+    await clickText("button:not(:disabled)", "允许并记住此主机和账户", dialog);
+    const auth = await until(async () => {
+      const prompt = (await pending())?.prompt;
+      return prompt?.hosts && prompt;
+    }, "fixture authentication");
+    const { value } = await report("fixtureInput");
+    await ipc("agent_respond", { response:{ id, nonce:auth.nonce, secrets:{"qa-host":value}, remember:[], cancel:false } });
+    const trust = await until(async () => {
+      const prompt = (await pending())?.prompt;
+      return prompt?.fingerprint && prompt;
+    }, "fixture fingerprint");
+    await ipc("agent_respond", { response:{ id, nonce:trust.nonce, secrets:{}, remember:[], cancel:false } });
+    await report("serviceOpenResult");
+    await until(async () => (await report("serviceOpenFrame")).ready, "built-in viewer completed RFB handshake");
+    const remove = await until(() => document.querySelector('button[aria-label="删除 QA VNC"]:not(:disabled)'), "VNC service card delete button");
+    remove.click();
+    const deletion = await until(hasModal, "delete saved VNC service");
+    if (!deletion.textContent.includes("QA local viewer")) throw Error("Missing running L forward in deletion preview");
+    await clickText("button", "删除", deletion);
+    await until(async () => {
+      const after = await ipc("snapshot");
+      return !after.services.some(s => s.id === "qa-viewer") && !after.rules.some(r => r.id === "qa-vnc-rule") &&
+        !after.runtimes.some(r => r.ruleId === "qa-vnc-rule");
+    }, "VNC service and local forward removed");
+    await report("serviceOpenDeleted");
+    await report("complete");
     return;
   }
   if (catalogQA) return runCatalog();

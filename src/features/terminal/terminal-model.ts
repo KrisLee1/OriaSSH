@@ -1,4 +1,5 @@
-import type { TerminalSession, RemoteService, Host } from "@/types";
+import type { TerminalSession, RemoteService, Host, Snapshot } from "@/types";
+import { serviceTarget } from "@/features/commands/service-target";
 export function mergeSessions(
   before: TerminalSession[],
   incoming: TerminalSession[],
@@ -66,7 +67,7 @@ export function serviceForegroundSession(
   if (!ruleId) return undefined;
   const hostId =
     targetHostId || (ruleId.startsWith("host:") ? ruleId.slice(5) : undefined);
-  if (hostId && service.hostIds && !service.hostIds.includes(hostId))
+  if (hostId && service.hostIds && (service.hostIds.length !== 1 || service.hostIds[0] !== hostId))
     return undefined;
   const starts = new Set(
     service.actions
@@ -148,7 +149,7 @@ export function terminalShortcutAction(
 
 export function unsubmittedPreset(
   session: TerminalSession | undefined,
-  services: RemoteService[],
+  data: Pick<Snapshot, "rules" | "services">,
 ) {
   if (
     !session ||
@@ -157,7 +158,7 @@ export function unsubmittedPreset(
     !session.serviceId
   )
     return undefined;
-  const service = services.find((service) => service.id === session.serviceId);
+  const service = data.services?.find((service) => service.id === session.serviceId);
   const action = service?.actions.find(
     (action) => action.id === session.actionId && action.mode === "terminal",
   );
@@ -165,9 +166,7 @@ export function unsubmittedPreset(
     (!session.serviceRevision || session.serviceRevision === service.revision) &&
     service.executionEnabled !== false &&
     action &&
-    (session.ruleId
-      ? service.ruleIds.includes(session.ruleId)
-      : service.hostIds?.includes(session.hostId))
+    serviceTarget(service, data, session.ruleId ?? undefined)?.hostId === session.hostId
     ? { service, action, ...(session.loginId ? {loginId:session.loginId} : {}), ruleId: session.ruleId ?? `host:${session.hostId}` }
     : undefined;
 }

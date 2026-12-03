@@ -13,7 +13,7 @@
   "delete": "删除",
   "execute": "执行",
   "executeHint": "执行前核对主机和命令内容。",
-  "deleteHint": "删除服务配置会同步停止并删除关联的本地转发。远程服务继续运行。",
+  "deleteHint": "远程服务会继续运行。",
   "deletedLocalForwards": "将停止并删除的本地转发",
   "unlinkedServices": "将解除关联的其他服务",
   "retryAuth": "补充凭据后重试",
@@ -126,8 +126,8 @@
     "servicePackageLimit": "服务配置包超过大小或数量限制。",
     "templateInvalid": "服务或容器名称无效。",
     "templateUnsupported": "不支持此命令模板。",
-    "serviceTargetRequired": "选择关联转发",
-    "serviceUnbound": "未绑定转发",
+    "serviceTargetRequired": "请选择此服务的所属主机或关联转发。",
+    "serviceUnbound": "所选目标未关联到此服务。",
     "terminalRequired": "请选择匹配的执行方式。"
   },
   "service": {
@@ -243,6 +243,10 @@
   },
   "services": "服务",
   "editService": "编辑服务",
+  "forwardOwner": "所属服务",
+  "standaloneForward": "独立转发",
+  "chooseForwardOwner": "选择服务",
+  "forwardOwnerRequiresPort": "要创建本地转发，请先在此主机添加一个设有端口的服务。",
   "associatedServices": "关联服务",
   "selectServices": "选择服务…",
   "noServices": "此主机暂无服务，可在主机卡中添加。",
@@ -267,9 +271,8 @@
   "serviceColor": "服务颜色",
   "serviceIcon": "服务图标",
   "serviceIcons": "服务",
-  "serviceTargetRequired": "选择关联转发",
-  "serviceUnbound": "未绑定转发",
-  "boundTargetHint": "执行主机跟随关联转发。",
+  "serviceTargetRequired": "请选择此服务的所属主机或关联转发。",
+  "serviceUnbound": "所选目标未关联到此服务。",
   "commandCount": "{{count}} 项命令",
   "batch": {
     "deleteTitle": "删除 {{count}} 项服务"

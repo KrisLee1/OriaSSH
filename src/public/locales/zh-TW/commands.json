@@ -13,7 +13,7 @@
   "delete": "刪除",
   "execute": "執行",
   "executeHint": "執行前核對主機和命令內容。",
-  "deleteHint": "刪除服務設定會同時停止並刪除關聯的本機轉送。遠端服務會繼續執行。",
+  "deleteHint": "遠端服務會繼續執行。",
   "deletedLocalForwards": "將停止並刪除的本機轉送",
   "unlinkedServices": "將解除關聯的其他服務",
   "retryAuth": "補充驗證資訊後重試",
@@ -126,8 +126,8 @@
     "servicePackageLimit": "服務設定包超過大小或數量限制。",
     "templateInvalid": "服務或容器名稱無效。",
     "templateUnsupported": "不支援此命令範本。",
-    "serviceTargetRequired": "選擇關聯轉發",
-    "serviceUnbound": "未綁定轉發",
+    "serviceTargetRequired": "請選擇此服務所屬的主機或關聯轉發。",
+    "serviceUnbound": "所選目標未關聯至此服務。",
     "terminalRequired": "請選擇符合的執行方式。"
   },
   "service": {
@@ -243,6 +243,10 @@
   },
   "services": "服務",
   "editService": "編輯服務",
+  "forwardOwner": "所屬服務",
+  "standaloneForward": "獨立轉發",
+  "chooseForwardOwner": "選擇服務",
+  "forwardOwnerRequiresPort": "若要建立本機轉發，請先在此主機新增一個設有連接埠的服務。",
   "associatedServices": "關聯服務",
   "selectServices": "選擇服務…",
   "noServices": "此主機尚無服務，可在主機卡片中新增。",
@@ -267,9 +271,8 @@
   "serviceColor": "服務顏色",
   "serviceIcon": "服務圖示",
   "serviceIcons": "服務",
-  "serviceTargetRequired": "選擇關聯轉發",
-  "serviceUnbound": "未綁定轉發",
-  "boundTargetHint": "執行主機依關聯轉發決定。",
+  "serviceTargetRequired": "請選擇此服務所屬的主機或關聯轉發。",
+  "serviceUnbound": "所選目標未關聯至此服務。",
   "commandCount": "{{count}} 項命令",
   "batch": {
     "deleteTitle": "刪除 {{count}} 項服務"

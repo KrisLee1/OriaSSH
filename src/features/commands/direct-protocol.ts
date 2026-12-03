@@ -1,4 +1,5 @@
 import type { DirectProtocol, RemoteService, Rule } from "@/types";
+import { serviceHostId } from "./service-target";
 import { serviceCategory } from "./service-template-catalog";
 
 export const directProtocols: Record<DirectProtocol, string> = {
@@ -7,9 +8,11 @@ export const directProtocols: Record<DirectProtocol, string> = {
 };
 
 export function directProtocol(service: RemoteService, rules: Rule[], hostId?: string): DirectProtocol | null {
+  const owner = serviceHostId(service, { rules });
+  if (!owner || (hostId && hostId !== owner)) return null;
   if (service.directProtocol) return service.directProtocol;
   const linked = new Set(rules.filter((r) =>
-    r.hostId === hostId && service.ruleIds.includes(r.id) && r.kind !== "D",
+    r.hostId === owner && service.ruleIds.includes(r.id) && r.kind !== "D",
   ).map((r) => r.serviceProtocol).filter((p) => p != null));
   if (linked.size === 1) return [...linked][0];
   const category = serviceCategory(service);

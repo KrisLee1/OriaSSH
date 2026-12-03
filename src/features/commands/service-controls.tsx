@@ -1,5 +1,5 @@
 import { resolvedLogin } from "../hosts/login-identities";
-import { serviceLoginId } from "./service-target";
+import { serviceLoginId, serviceRules, serviceTarget } from "./service-target";
 import { formatUiError } from "@/lib/ui-message";
 import { equalJsonValue } from "@/lib/json-equal";
 import { useEffect, useId, useState, useRef, type ReactNode } from "react";
@@ -118,7 +118,7 @@ export function ServiceOperations({
   onOperation: (operation: ServiceOperation, ruleId?: string) => void;
 }) {
   const { t } = useTranslation("commands");
-  const rules = data.rules.filter((r) => service.ruleIds.includes(r.id));
+  const rules = serviceRules(service, data);
   const [chosen, setChosen] = useState(
     ruleId || (rules.length === 1 ? rules[0].id : ""),
   );
@@ -547,13 +547,7 @@ export function CredentialRetry({
     !run.submitted &&
     run.error === "authentication" &&
     hosts.some((host) => host.authMethod !== "agent") &&
-    ((!run.workflowRuleId && !!service.hostIds?.includes(run.hostId)) ||
-      data.rules.some(
-        (r) =>
-          r.id === run.workflowRuleId &&
-          r.hostId === run.hostId &&
-          service.ruleIds.includes(r.id),
-      ));
+    serviceTarget(service, data, run.workflowRuleId ?? undefined)?.hostId === run.hostId;
   useEffect(() => {
     if (!autoPrompt || !canRetry || prompted.current.has(run.id)) return;
     prompted.current.add(run.id);

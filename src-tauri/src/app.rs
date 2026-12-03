@@ -58,21 +58,13 @@ pub struct HostPasswordEdit {
 
 struct DeletedHost {
     id: String,
+    service_limit: usize,
+    rule_services: BTreeMap<String, Vec<String>>,
     manual: Option<Host>,
     metadata: Option<HostMetadata>,
     snapshot: Option<Host>,
     hidden: bool,
-    services: Vec<DeletedHostService>,
-}
-
-enum DeletedHostService {
-    Removed(Box<crate::commands::Service>),
-    Detached {
-        id: String,
-        had_host: bool,
-        rule_ids: Vec<String>,
-        login_id: Option<String>,
-    },
+    services: Vec<crate::commands::Service>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -119,6 +111,45 @@ pub enum DeletionKind {
 struct DeletedForwards {
     rules: Vec<Rule>,
     removed_hosts: BTreeSet<String>,
+    rule_services: BTreeMap<String, Vec<String>>,
+}
+
+fn detach_rule_services(rules: &[Rule], config: &mut Config) -> BTreeMap<String, Vec<String>> {
+    let removed: BTreeSet<_> = rules.iter().map(|r| &r.id).collect();
+    let mut owners: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for service in &mut config.services {
+        let before = service.rule_ids.len();
+        service.rule_ids.retain(|id| {
+            if removed.contains(id) {
+                owners
+                    .entry(id.clone())
+                    .or_default()
+                    .push(service.id.clone());
+                false
+            } else {
+                true
+            }
+        });
+        if service.rule_ids.len() != before {
+            service.revision = uuid::Uuid::new_v4().to_string();
+        }
+    }
+    owners
+}
+
+impl DeletedForwards {
+    fn restorable(&self, config: &Config) -> bool {
+        !self.removed_hosts.is_empty()
+            || self.rules.iter().any(|r| {
+                r.kind != ForwardKind::L
+                    || self.rule_services.get(&r.id).is_none_or(|owners| {
+                        config
+                            .services
+                            .iter()
+                            .any(|s| owners.contains(&s.id) && s.owner_host() == Some(&r.host_id))
+                    })
+            })
+    }
 }
 
 #[derive(Default)]
@@ -366,27 +397,31 @@ impl AppState {
         Self::load_with_discovery(path, Default::default()).unwrap()
     }
     pub fn load(path: PathBuf) -> Result<Self, String> {
-        let mut state = Self::load_with_discovery(path, Default::default())?;
-        let sources = state.config.lock().unwrap().source_files.clone();
-        let discovery = state.source_scan.get_mut().unwrap().refresh(&sources, true);
-        if let Some(discovery) = discovery {
-            state.reconcile_hosts(discovery)?;
-        }
-        Ok(state)
+        Self::load_workspace(path, None)
     }
+    #[cfg(test)]
     fn load_with_discovery(
         path: PathBuf,
         discovery: ssh_config::Discovery,
     ) -> Result<Self, String> {
-        let mut config: Config = if path.exists() {
-            serde_json::from_slice(&std::fs::read(&path).map_err(|e| e.to_string())?).map_err(
-                |e| {
-                    crate::native_message::message(
-                        "configRead",
-                        serde_json::json!({"e": (e).to_string()}),
-                    )
-                },
-            )?
+        Self::load_workspace(path, Some(discovery))
+    }
+    fn load_workspace(
+        path: PathBuf,
+        supplied_discovery: Option<ssh_config::Discovery>,
+    ) -> Result<Self, String> {
+        let original = if path.exists() {
+            Some(std::fs::read(&path).map_err(|e| e.to_string())?)
+        } else {
+            None
+        };
+        let mut config: Config = if let Some(bytes) = &original {
+            serde_json::from_slice(bytes).map_err(|e| {
+                crate::native_message::message(
+                    "configRead",
+                    serde_json::json!({"e": (e).to_string()}),
+                )
+            })?
         } else {
             Config {
                 agent_access: agent::Policy::new_install(),
@@ -396,37 +431,24 @@ impl AppState {
         for rule in &mut config.rules {
             rule.bind_primary_if_missing();
         }
-        // Existing forward references already authorize these service/host pairs.
-        for service in &mut config.services {
-            if service.host_ids.is_empty() {
-                service.host_ids = config
-                    .rules
-                    .iter()
-                    .filter(|r| service.rule_ids.contains(&r.id))
-                    .map(|r| r.host_id.clone())
-                    .collect::<BTreeSet<_>>()
-                    .into_iter()
-                    .collect();
-            }
-            if service.port.is_none() {
-                let ports: BTreeSet<_> = config
-                    .rules
-                    .iter()
-                    .filter(|r| service.rule_ids.contains(&r.id) && r.kind != ForwardKind::D)
-                    .map(|r| {
-                        if r.kind == ForwardKind::L {
-                            r.target_port
-                        } else {
-                            r.bind_port
-                        }
-                    })
-                    .collect();
-                if ports.len() == 1 {
-                    service.port = ports.into_iter().next();
-                }
-            }
+        let migrate_forward_links =
+            !config.explicit_service_ownership && !config.services.is_empty();
+        let migration = crate::commands::service_owners::normalize_services(
+            &mut config.services,
+            &config.rules,
+        );
+        for (host, old_id, new_id) in migration.renamed {
+            config
+                .agent_access
+                .migrate_service_id(&host, &old_id, &new_id);
         }
-        let state = Self {
+        config.explicit_service_ownership = true;
+        let mut source_scan = ssh_config::SourceScan::default();
+        let scan = supplied_discovery.is_none();
+        let discovery = supplied_discovery
+            .or_else(|| source_scan.refresh(&config.source_files, true))
+            .unwrap_or_default();
+        let mut state = Self {
             agent_requests: Default::default(),
             agent_config_activity: Default::default(),
             agent_config_changed: false.into(),
@@ -443,7 +465,7 @@ impl AppState {
             credential_errors: Mutex::new(BTreeMap::new()),
             config: Mutex::new(config),
             discovery: Mutex::new(discovery),
-            source_scan: Mutex::default(),
+            source_scan: Mutex::new(source_scan),
             runtimes: Mutex::new(BTreeMap::new()),
             pending_metrics: Mutex::default(),
             runtime_rules: Mutex::new(BTreeMap::new()),
@@ -461,9 +483,53 @@ impl AppState {
             update_installing: false.into(),
             generations: Mutex::new(BTreeMap::new()),
         };
+        if migrate_forward_links || migration.changed {
+            if let Some(original) = original {
+                let mut config = state.config.lock().unwrap();
+                if migrate_forward_links {
+                    let hosts = state.configured_hosts(&config);
+                    let Config {
+                        services, rules, ..
+                    } = &mut *config;
+                    crate::commands::service_owners::bind_inferred_forwards(
+                        services, rules, &hosts,
+                    );
+                }
+                save_migration_backup(
+                    state.path.with_extension("pre-single-host-services.json"),
+                    &original,
+                )?;
+                state.persist(&config)?;
+            }
+        }
+        if scan {
+            let discovery = std::mem::take(state.discovery.get_mut().unwrap());
+            state.reconcile_hosts(discovery)?;
+        }
         Ok(state)
     }
     fn persist(&self, config: &Config) -> Result<(), String> {
+        let rule_hosts: BTreeMap<_, _> = config
+            .rules
+            .iter()
+            .map(|r| (&r.id, r.host_id.as_str()))
+            .collect();
+        for service in &config.services {
+            let owner = service.owner_host();
+            if (!service.host_ids.is_empty() && owner.is_none())
+                || service
+                    .login_by_host
+                    .keys()
+                    .any(|host| Some(host.as_str()) != owner)
+                || service
+                    .rule_ids
+                    .iter()
+                    .filter_map(|id| rule_hosts.get(id))
+                    .any(|host| Some(*host) != owner)
+            {
+                return Err("serviceUnbound".into());
+            }
+        }
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?
         }
@@ -861,7 +927,11 @@ impl AppState {
             auto_sync_hosts: config.auto_sync_hosts,
             activity: self.activity.lock().unwrap().records(),
             host_undo_count: deleted.hosts.len(),
-            forward_undo_count: deleted.forwards.len(),
+            forward_undo_count: deleted
+                .forwards
+                .iter()
+                .filter(|batch| batch.restorable(&config))
+                .count(),
             autostart: startup.as_ref().copied().unwrap_or(false),
             autostart_supported: crate::long_running::AUTOSTART_SUPPORTED,
             autostart_error: startup.err(),
@@ -1248,11 +1318,13 @@ impl AppState {
             return Err(crate::native_message::plain("rulesDisappeared"));
         }
         next.rules.retain(|r| !ids.contains(&r.id));
+        let rule_services = detach_rule_services(&removed, &mut next);
         self.persist(&next)?;
         *c = next;
         remember_deletion(
             &mut self.deleted.lock().unwrap().forwards,
             DeletedForwards {
+                rule_services,
                 rules: removed,
                 removed_hosts: BTreeSet::new(),
             },
@@ -1303,27 +1375,19 @@ impl AppState {
             .services
             .iter()
             .filter_map(|service| {
-                let owns_host = service.host_ids.iter().any(|host_id| host_id == id);
+                let owns_host = service.owner_host() == Some(id);
                 let loses_rule = service
                     .rule_ids
                     .iter()
                     .any(|rule_id| rule_ids.contains(rule_id));
-                if !owns_host && !loses_rule && !service.login_by_host.contains_key(id) {
+                if !owns_host && !loses_rule {
                     return None;
                 }
-                let owns_direct_rule = rules
-                    .iter()
-                    .any(|rule| rule.host_id == id && service.rule_ids.contains(&rule.id));
-                let remove = (owns_host || (service.host_ids.is_empty() && owns_direct_rule))
-                    && service.host_ids.iter().all(|host_id| host_id == id)
-                    && !c.rules.iter().any(|rule| {
-                        !rule_ids.contains(&rule.id) && service.rule_ids.contains(&rule.id)
-                    });
                 Some(HostDeletionService {
                     id: service.id.clone(),
                     name: service.name.clone(),
                     revision: service.revision.clone(),
-                    remove,
+                    remove: owns_host,
                 })
             })
             .collect();
@@ -1435,36 +1499,18 @@ impl AppState {
         let rules = impact.rules;
         let ids: Vec<_> = rules.iter().map(|r| r.id.clone()).collect();
         let mut next = c.clone();
-        let mut services = Vec::new();
-        next.services.retain_mut(|service| {
-            let Some(change) = impact.services.iter().find(|item| item.id == service.id) else {
-                return true;
-            };
-            if change.remove {
-                services.push(DeletedHostService::Removed(Box::new(service.clone())));
-                return false;
-            }
-            let had_host = service.host_ids.iter().any(|host_id| host_id == id);
-            let rule_ids = service
-                .rule_ids
-                .iter()
-                .filter(|rule_id| ids.contains(rule_id))
-                .cloned()
-                .collect();
-            let login_id = service.login_by_host.remove(id);
-            // Shared service actions keep their revision so work on other hosts can finish.
-            service.host_ids.retain(|host_id| host_id != id);
-            service.rule_ids.retain(|rule_id| !ids.contains(rule_id));
-            services.push(DeletedHostService::Detached {
-                id: service.id.clone(),
-                had_host,
-                rule_ids,
-                login_id,
-            });
-            true
-        });
+        let services = c
+            .services
+            .iter()
+            .filter(|s| s.owner_host() == Some(id))
+            .cloned()
+            .collect();
+        let rule_services = detach_rule_services(&rules, &mut next);
+        next.services.retain(|s| s.owner_host() != Some(id));
         let host = DeletedHost {
             id: id.into(),
+            service_limit: c.services.len().max(256),
+            rule_services,
             manual: c.hosts.iter().find(|h| h.id == id).cloned(),
             metadata: c.host_metadata.get(id).cloned(),
             snapshot: c.host_snapshots.get(id).cloned(),
@@ -1496,12 +1542,13 @@ impl AppState {
         let mut config = self.config.lock().unwrap();
         let mut deleted = self.deleted.lock().unwrap();
         let empty = || crate::native_message::plain("nothingToUndo");
-        let (host, rules) = match kind {
+        let (host, rules, owners) = match kind {
             DeletionKind::Host => {
                 let (host, rules) = deleted.hosts.last().ok_or_else(empty)?;
-                (Some(host), rules)
+                (Some(host), rules, &host.rule_services)
             }
             DeletionKind::Forward => {
+                deleted.forwards.retain(|batch| batch.restorable(&config));
                 let batch = deleted.forwards.last().ok_or_else(empty)?;
                 if batch.removed_hosts.iter().any(|id| {
                     !config.hosts.iter().any(|h| &h.id == id)
@@ -1509,7 +1556,7 @@ impl AppState {
                 }) {
                     return Err(crate::native_message::plain("restoreForwardHostFirst"));
                 }
-                (None, &batch.rules)
+                (None, &batch.rules, &batch.rule_services)
             }
         };
         if config
@@ -1540,51 +1587,53 @@ impl AppState {
                 next.hidden_hosts.push(host.id.clone());
             }
             for service in &host.services {
-                match service {
-                    DeletedHostService::Removed(service) => {
-                        if next.services.iter().any(|saved| saved.id == service.id) {
-                            return Err(crate::native_message::plain("restoreServiceConflict"));
-                        }
-                        if next.services.len() >= 256 {
-                            return Err("commandLimit".into());
-                        }
-                        let mut restored = (**service).clone();
-                        restored.revision = uuid::Uuid::new_v4().to_string();
-                        next.services.push(restored);
+                if next.services.iter().any(|saved| saved.id == service.id) {
+                    return Err(crate::native_message::plain("restoreServiceConflict"));
+                }
+                if next.services.len() >= host.service_limit {
+                    return Err("commandLimit".into());
+                }
+                let mut restored = service.clone();
+                restored.revision = uuid::Uuid::new_v4().to_string();
+                next.services.push(restored);
+            }
+        }
+        for mut rule in rules.iter().cloned() {
+            if let Some(original) = owners.get(&rule.id) {
+                let mut retained = false;
+                let mut port = None;
+                for service in next
+                    .services
+                    .iter_mut()
+                    .filter(|s| original.contains(&s.id) && s.owner_host() == Some(&rule.host_id))
+                {
+                    retained = true;
+                    if !service.rule_ids.contains(&rule.id) {
+                        service.rule_ids.push(rule.id.clone());
+                        service.revision = uuid::Uuid::new_v4().to_string();
                     }
-                    DeletedHostService::Detached {
-                        id,
-                        had_host,
-                        rule_ids,
-                        login_id,
-                    } => {
-                        if let Some(service) =
-                            next.services.iter_mut().find(|saved| &saved.id == id)
-                        {
-                            if *had_host && !service.host_ids.contains(&host.id) {
-                                service.host_ids.push(host.id.clone());
-                            }
-                            for rule_id in rule_ids {
-                                if !service.rule_ids.contains(rule_id) {
-                                    service.rule_ids.push(rule_id.clone());
-                                }
-                            }
-                            if let Some(login_id) = login_id {
-                                service
-                                    .login_by_host
-                                    .entry(host.id.clone())
-                                    .or_insert_with(|| login_id.clone());
-                            }
-                            service.validate()?;
+                    if let Some(current) = service.port.filter(|_| rule.kind != ForwardKind::D) {
+                        if port.is_some_and(|p| p != current) {
+                            return Err("invalidService".into());
                         }
+                        port = Some(current);
+                    }
+                }
+                // Deleting the last owner also retires its previously deleted L forwards.
+                if !retained && rule.kind == ForwardKind::L {
+                    continue;
+                }
+                if let Some(current) = port {
+                    match rule.kind {
+                        ForwardKind::L => rule.target_port = current,
+                        ForwardKind::R => rule.bind_port = current,
+                        ForwardKind::D => {}
                     }
                 }
             }
-        }
-        next.rules.extend(rules.iter().cloned().map(|mut rule| {
             rule.auto_connect = false;
-            rule
-        }));
+            next.rules.push(rule);
+        }
         self.persist(&next)?;
         *config = next;
         match kind {
@@ -1907,26 +1956,55 @@ fn save_rule_profile(
         let mut next = c.clone();
         let effective = current_host_credentials(&next, &host)?;
         rule.resolve_host_login(&effective);
-        if let Some(links) = service_links {
-            let changed =
-                command_api::bind_rule_services(&mut next, &rule.id, &rule.host_id, &links)?;
-            if changed.iter().any(|id| {
-                state.terminals.busy(id)
-                    || state
-                        .commands
-                        .list()
-                        .iter()
-                        .any(|r| &r.service_id == id && r.active())
-            }) {
-                return Err("serviceBusy".into());
+        let mut changed = Vec::new();
+        if let Some(links) = &service_links {
+            changed = command_api::bind_rule_services(&mut next, &rule.id, &rule.host_id, links)?;
+        }
+        if rule.kind == ForwardKind::L
+            && !next.services.iter().any(|s| s.rule_ids.contains(&rule.id))
+        {
+            let existing_orphan = c.rules.iter().any(|old| {
+                old.id == rule.id && old.kind == ForwardKind::L && old.host_id == rule.host_id
+            }) && !c.services.iter().any(|s| s.rule_ids.contains(&rule.id));
+            if !existing_orphan {
+                if service_links.is_some() {
+                    return Err("serviceUnbound".into());
+                }
+                let candidate = next
+                    .services
+                    .iter()
+                    .position(|s| {
+                        crate::service::legacy_linked_service_matches(
+                            &next.services,
+                            s,
+                            &rule,
+                            &host,
+                        )
+                    })
+                    .ok_or("serviceUnbound")?;
+                let service = &mut next.services[candidate];
+                service.rule_ids.push(rule.id.clone());
+                service.revision = uuid::Uuid::new_v4().to_string();
+                service.validate()?;
+                changed.push(service.id.clone());
             }
+        }
+        if changed.iter().any(|id| {
+            state.terminals.busy(id)
+                || state
+                    .commands
+                    .list()
+                    .iter()
+                    .any(|r| &r.service_id == id && r.active())
+        }) {
+            return Err("serviceBusy".into());
         }
         let bound: Vec<_> = next
             .services
             .iter()
             .filter(|s| s.rule_ids.contains(&rule.id))
             .collect();
-        if bound.iter().any(|s| !s.host_ids.contains(&rule.host_id)) {
+        if bound.iter().any(|s| s.owner_host() != Some(&rule.host_id)) {
             return Err("serviceUnbound".into());
         }
         if rule.kind != ForwardKind::D && !bound.is_empty() {
@@ -2149,7 +2227,7 @@ impl From<Vec<Host>> for LaunchGuard {
 async fn launch_impl(
     state: Arc<AppState>,
     app: tauri::AppHandle,
-    rule: Rule,
+    mut rule: Rule,
     test_only: bool,
     interactive: bool,
     credentials: LoginCredentials,
@@ -2169,6 +2247,12 @@ async fn launch_impl(
     let agent = expected_route.as_ref().and_then(|g| g.agent.clone());
     if agent.as_ref().is_some_and(|lease| !lease.valid(&state)) {
         return Err("denied".into());
+    }
+    if let Some(guard) = expected_route
+        .as_ref()
+        .filter(|guard| guard.agent.is_some())
+    {
+        rule.login_identity_id = Some(guard.route.last().ok_or("forwardChanged")?.login_id());
     }
     let guarded_agent = agent.is_some();
     let saved_forward_matches = move |saved: &Rule, requested: &Rule| {
@@ -2213,20 +2297,12 @@ async fn launch_impl(
     };
     state.trust.lock().unwrap().remove(&id);
     let hosts = snapshot.hosts;
-    let login_id = if agent.is_some() {
-        expected_route
-            .as_ref()
-            .and_then(|guard| guard.route.last())
-            .map(Host::login_id)
-    } else {
-        rule.login_identity_id.clone()
-    };
     let host = hosts
         .iter()
         .find(|h| h.id == rule.host_id)
         .cloned()
         .ok_or(crate::native_message::plain("hostSourceMissing"))?
-        .login(login_id.as_deref())?;
+        .login(rule.login_identity_id.as_deref())?;
     if !host.diagnostics.is_empty() {
         return Err(crate::native_message::combine(&host.diagnostics, "\n"));
     }
@@ -2512,7 +2588,12 @@ pub async fn open_service(
         .iter()
         .find(|r| r.id == id)
         .ok_or(crate::native_message::plain("forwardMissing"))?;
-    if !rule.same_connection(&worker.rule) {
+    let current = if worker.agent_operation.is_some() {
+        agent_forward_matches(rule, &worker.rule)
+    } else {
+        rule.same_connection(&worker.rule)
+    };
+    if !current {
         return Err(crate::native_message::plain("forwardChanged"));
     }
     let runtime = snapshot
@@ -2532,14 +2613,7 @@ pub async fn open_service(
             .filter(|_| rule.service_protocol.is_none())
             .ok_or("staleAction")?;
         (
-            crate::service::linked_service_url(
-                &snapshot.services,
-                profile,
-                rule,
-                host,
-                runtime,
-                link.protocol,
-            )?,
+            crate::service::linked_service_url(profile, rule, host, runtime, link.protocol)?,
             link.protocol == crate::service::DirectProtocol::Vnc,
         )
     } else {
@@ -2572,14 +2646,9 @@ fn launch_forward_service(
     }
 }
 
-#[allow(deprecated)]
 fn open_service_url(app: &tauri::AppHandle, url: String) -> Result<(), String> {
-    use tauri_plugin_shell::ShellExt;
-    app.shell().open(url, None).map_err(|e| {
-        crate::native_message::message(
-            "openServiceFailed",
-            serde_json::json!({"e": (e).to_string()}),
-        )
+    crate::service::open_registered_url(app, &url).map_err(|e| {
+        crate::native_message::message("openServiceFailed", serde_json::json!({"e": e}))
     })
 }
 #[tauri::command]
@@ -2656,7 +2725,13 @@ pub async fn open_proxy_browser(
         .iter()
         .find(|r| r.rule_id == id)
         .ok_or(crate::native_message::plain("startForward"))?;
-    let proxy = crate::proxy_browser::endpoint(rule, &worker.rule, runtime)?;
+    let mut configured = rule.clone();
+    if worker.agent_operation.is_some() {
+        configured
+            .login_identity_id
+            .clone_from(&worker.rule.login_identity_id);
+    }
+    let proxy = crate::proxy_browser::endpoint(&configured, &worker.rule, runtime)?;
     let directory = state
         .path
         .parent()
@@ -2668,7 +2743,13 @@ pub async fn open_proxy_browser(
                 .iter()
                 .find(|s| s.id == id)
                 .ok_or("serviceUnbound")?;
-            crate::proxy_browser::service_url(rule, service)
+            crate::proxy_browser::service_url(rule, service, &snapshot.rules).map_err(|error| {
+                if error == "serviceProxyWebOnly" {
+                    crate::native_message::plain("serviceProxyWebOnly")
+                } else {
+                    error
+                }
+            })
         })
         .transpose()?;
     crate::proxy_browser::launch(directory, runtime, &proxy, browser, url.as_deref())
@@ -3133,6 +3214,238 @@ pub fn cancel_import(
 mod tests {
     use super::*;
 
+    fn add_forward_service(state: &AppState, owner: &str, port: u16) {
+        state.config.lock().unwrap().services.push(
+            serde_json::from_value(serde_json::json!({
+                "id":"fixture-service","name":"Fixture","hostIds":[owner],"ruleIds":[],"port":port,
+                "revision":"1","noLocalEnvironment":true,"actions":[]
+            }))
+            .unwrap(),
+        );
+    }
+
+    #[test]
+    fn old_service_forward_ownership_is_backed_up_committed_once_and_survives_port_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("connections.json");
+        let mut cfg = Config {
+            explicit_service_ownership: false,
+            ..Default::default()
+        };
+        cfg.hosts.push(Host {
+            id: "h".into(),
+            name: "H".into(),
+            address: "127.0.0.1".into(),
+            user: "fixture".into(),
+            port: 22,
+            ..Default::default()
+        });
+        cfg.services.push(
+            serde_json::from_value(serde_json::json!({
+                "id":"svc","name":"Viewer","hostIds":["h"],"port":5900,"ruleIds":[],
+                "revision":"1","noLocalEnvironment":true,"actions":[]
+            }))
+            .unwrap(),
+        );
+        cfg.rules.push(Rule {
+            id: "local".into(),
+            name: "Local".into(),
+            host_id: "h".into(),
+            target_host: "localhost".into(),
+            target_port: 5900,
+            ..Default::default()
+        });
+        let original = serde_json::to_vec(&cfg).unwrap();
+        std::fs::write(&path, &original).unwrap();
+        let backup = path.with_extension("pre-single-host-services.json");
+        std::fs::create_dir(&backup).unwrap();
+        assert!(AppState::load_with_discovery(path.clone(), Default::default()).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        std::fs::remove_dir(&backup).unwrap();
+        let state = AppState::isolated(path.clone());
+        assert_eq!(state.snapshot().services[0].rule_ids, ["local"]);
+        assert_eq!(std::fs::read(backup).unwrap(), original);
+        {
+            let mut cfg = state.config.lock().unwrap();
+            let mut other = cfg.services[0].clone();
+            other.id = "other".into();
+            other.rule_ids.clear();
+            cfg.services.push(other);
+            let mut standalone = cfg.rules[0].clone();
+            standalone.id = "standalone".into();
+            cfg.rules.push(standalone);
+            cfg.services[0].port = Some(5999);
+            cfg.rules[0].target_port = 5999;
+            state.persist(&cfg).unwrap();
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        let reloaded = AppState::isolated(path.clone()).snapshot();
+        assert_eq!(reloaded.services[0].rule_ids, ["local"]);
+        assert!(reloaded.services[1].rule_ids.is_empty());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn creating_an_l_requires_an_owner_but_an_old_orphan_can_still_be_edited() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::isolated(dir.path().join("connections.json"));
+        state
+            .upsert_host(
+                Host {
+                    id: "h".into(),
+                    name: "H".into(),
+                    address: "127.0.0.1".into(),
+                    user: "fixture".into(),
+                    port: 22,
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+        let rule = Rule {
+            id: "old".into(),
+            name: "Old".into(),
+            host_id: "h".into(),
+            target_host: "localhost".into(),
+            target_port: 5900,
+            ..Default::default()
+        };
+        assert_eq!(
+            save_rule_profile(&state, rule.clone(), None).unwrap_err(),
+            "serviceUnbound"
+        );
+        state.config.lock().unwrap().rules.push(rule.clone());
+        let mut edit = rule.clone();
+        edit.name = "Renamed".into();
+        save_rule_profile(&state, edit, None).unwrap();
+        add_forward_service(&state, "h", 5900);
+        let new = Rule {
+            id: "new".into(),
+            ..rule
+        };
+        save_rule_profile(&state, new.clone(), None).unwrap();
+        assert_eq!(state.snapshot().services[0].rule_ids, ["new"]);
+        let snapshot = state.snapshot();
+        let remove = command_api::ServiceLink {
+            id: snapshot.services[0].id.clone(),
+            revision: snapshot.services[0].revision.clone(),
+            selected: false,
+        };
+        assert_eq!(
+            save_rule_profile(&state, new, Some(vec![remove])).unwrap_err(),
+            "serviceUnbound"
+        );
+        assert_eq!(state.snapshot().services[0].rule_ids, ["new"]);
+    }
+
+    #[test]
+    fn forward_undo_keeps_surviving_ownership_and_cannot_revive_a_deleted_services_l() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::isolated(dir.path().join("connections.json"));
+        add_forward_service(&state, "h", 5900);
+        {
+            let mut cfg = state.config.lock().unwrap();
+            for (id, kind) in [
+                ("l", ForwardKind::L),
+                ("r", ForwardKind::R),
+                ("d", ForwardKind::D),
+            ] {
+                cfg.rules.push(Rule {
+                    id: id.into(),
+                    kind,
+                    host_id: "h".into(),
+                    bind_port: 12345,
+                    target_port: 5900,
+                    ..Default::default()
+                });
+                cfg.services[0].rule_ids.push(id.into());
+            }
+        }
+        let original = state.snapshot().services[0].revision.clone();
+        state
+            .remove_rules(&["l".into(), "r".into(), "d".into()])
+            .unwrap();
+        let removed = AppState::isolated(state.path.clone()).snapshot();
+        assert!(removed.services[0].rule_ids.is_empty());
+        assert_ne!(removed.services[0].revision, original);
+        {
+            let mut cfg = state.config.lock().unwrap();
+            cfg.services[0].port = Some(5901);
+        }
+        state.restore_deletion(DeletionKind::Forward).unwrap();
+        let saved = state.snapshot();
+        assert_eq!(saved.services[0].rule_ids, ["l", "r", "d"]);
+        assert_ne!(saved.services[0].revision, removed.services[0].revision);
+        assert_eq!(saved.rules[0].target_port, 5901);
+        assert_eq!(saved.rules[1].bind_port, 5901);
+        assert_eq!(saved.rules[2].bind_port, 12345);
+        state.remove_rule("l").unwrap();
+        {
+            let mut cfg = state.config.lock().unwrap();
+            let mut next = cfg.clone();
+            let owners = BTreeSet::from(["fixture-service"]);
+            command_api::ServiceDeletionImpact::collect(&next, &owners)
+                .remove(&state, &mut next, &owners)
+                .unwrap();
+            state.persist(&next).unwrap();
+            *cfg = next;
+        }
+        assert_eq!(state.snapshot().forward_undo_count, 0);
+        assert!(state.restore_deletion(DeletionKind::Forward).is_err());
+        assert!(state
+            .snapshot()
+            .rules
+            .iter()
+            .all(|r| r.kind != ForwardKind::L));
+    }
+
+    #[test]
+    fn deleting_a_jump_and_undoing_it_revises_the_surviving_service_each_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::isolated(dir.path().join("connections.json"));
+        add_forward_service(&state, "target", 5900);
+        {
+            let mut cfg = state.config.lock().unwrap();
+            cfg.hosts.push(Host {
+                id: "jump".into(),
+                ..Default::default()
+            });
+            // A discovered target with saved forwards can outlive its manually added jump.
+            cfg.host_snapshots.insert(
+                "target".into(),
+                Host {
+                    id: "target".into(),
+                    proxy_jump: Some("jump".into()),
+                    ..Default::default()
+                },
+            );
+            cfg.rules.push(Rule {
+                id: "vnc".into(),
+                host_id: "target".into(),
+                target_port: 5900,
+                ..Default::default()
+            });
+            cfg.services[0].rule_ids.push("vnc".into());
+        }
+        let impact = {
+            let cfg = state.config.lock().unwrap();
+            state
+                .host_deletion_impact(&cfg, "jump", &state.deletion_hosts(&cfg))
+                .unwrap()
+        };
+        assert!(!impact.services[0].remove);
+        state
+            .remove_host("jump", &["vnc".into()], &impact.services)
+            .unwrap();
+        let removed = state.snapshot();
+        assert!(removed.rules.is_empty());
+        assert!(removed.services[0].rule_ids.is_empty());
+        assert_ne!(removed.services[0].revision, impact.services[0].revision);
+        state.restore_deletion(DeletionKind::Host).unwrap();
+        let restored = state.snapshot();
+        assert_eq!(restored.services[0].rule_ids, ["vnc"]);
+        assert_ne!(restored.services[0].revision, removed.services[0].revision);
+    }
     #[test]
     fn restarting_a_forward_retires_its_previous_snapshot_before_the_worker_reports() {
         let dir = tempfile::tempdir().unwrap();
@@ -3379,8 +3692,11 @@ mod tests {
             config.services[2]
                 .login_by_host
                 .insert("keep".into(), primary_login_id("keep"));
-            state.persist(&config).unwrap();
+            // Reopen a pre-migration workspace that shared one definition between two hosts.
+            config.explicit_service_ownership = false;
+            std::fs::write(&path, serde_json::to_vec(&*config).unwrap()).unwrap();
         }
+        let state = AppState::load_with_discovery(path.clone(), discovery.clone()).unwrap();
         let expected_rules = ["cascade".into()];
         let preview = || {
             let config = state.config.lock().unwrap();
@@ -3395,7 +3711,7 @@ mod tests {
                 .iter()
                 .map(|s| (s.id.as_str(), s.remove))
                 .collect::<Vec<_>>(),
-            [("direct", true), ("owned", true), ("shared", false)]
+            [("direct", true), ("owned", true), ("shared", true)]
         );
         state.config.lock().unwrap().services[2].revision = "v2".into();
         assert_eq!(
@@ -3404,7 +3720,7 @@ mod tests {
                 .unwrap_err(),
             crate::native_message::plain("hostServicesChanged")
         );
-        assert_eq!(state.snapshot().services.len(), 4);
+        assert_eq!(state.snapshot().services.len(), 5);
         let expected = preview();
         std::fs::create_dir(path.with_extension("tmp")).unwrap();
         assert!(state
@@ -3423,15 +3739,10 @@ mod tests {
         reopened.add_discovered_hosts(&[host_id.into()]).unwrap();
         let snapshot = reopened.snapshot();
         assert!(snapshot.added_host_ids.iter().any(|id| id == host_id));
-        assert_eq!(
-            snapshot
-                .services
-                .iter()
-                .map(|s| s.id.as_str())
-                .collect::<Vec<_>>(),
-            ["shared", "template"]
-        );
+        assert_eq!(snapshot.services.len(), 2);
+        assert_eq!(snapshot.services[1].id, "template");
         let shared = &snapshot.services[0];
+        assert_ne!(shared.id, "shared");
         assert_eq!(shared.host_ids, ["keep"]);
         assert_eq!(shared.rule_ids, ["keep-rule"]);
         assert!(!shared.login_by_host.contains_key(host_id));
@@ -3444,13 +3755,16 @@ mod tests {
         }
         state.restore_deletion(DeletionKind::Host).unwrap();
         let snapshot = state.snapshot();
-        assert_eq!(snapshot.services.len(), 4);
+        assert_eq!(snapshot.services.len(), 5);
         let shared = &snapshot.services[0];
         assert_eq!(shared.name, "Shared after edit");
         assert_eq!(shared.revision, "v3");
-        assert_eq!(shared.host_ids, ["keep", host_id]);
-        assert_eq!(shared.rule_ids, ["keep-rule", "cascade"]);
-        assert_eq!(shared.login_by_host[host_id], primary_login_id(host_id));
+        assert_eq!(shared.host_ids, ["keep"]);
+        assert_eq!(shared.rule_ids, ["keep-rule"]);
+        let restored = snapshot.services.iter().find(|s| s.id == "shared").unwrap();
+        assert_eq!(restored.owner_host(), Some(host_id));
+        assert_eq!(restored.rule_ids, ["cascade"]);
+        assert_eq!(restored.login_by_host[host_id], primary_login_id(host_id));
         let owned = snapshot
             .services
             .iter()
@@ -3940,6 +4254,8 @@ mod tests {
         state.deleted.lock().unwrap().hosts.push((
             DeletedHost {
                 id: "removed".into(),
+                service_limit: 256,
+                rule_services: BTreeMap::new(),
                 manual: Some(Host {
                     credential_ids: vec![linked.clone()],
                     ..Default::default()
@@ -4008,6 +4324,7 @@ mod tests {
             ..Default::default()
         };
         state.upsert_host(first.clone(), None).unwrap();
+        add_forward_service(&state, &first.id, 80);
         state
             .upsert_host(
                 Host {
@@ -4112,6 +4429,7 @@ mod tests {
             ..Default::default()
         };
         state.upsert_host(host.clone(), None).unwrap();
+        add_forward_service(&state, &host.id, 8888);
         for (kind, id) in [
             (ForwardKind::L, "local"),
             (ForwardKind::D, "proxy"),
@@ -4173,6 +4491,7 @@ mod tests {
         };
         let original = primary_login_id(&host.id);
         state.upsert_host(host.clone(), None).unwrap();
+        add_forward_service(&state, &host.id, 8888);
         let rule = Rule {
             id: "legacy".into(),
             name: "Legacy".into(),

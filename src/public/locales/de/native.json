@@ -235,6 +235,7 @@
   "windowAppearanceInvalid": "Ungültige Fenstereinstellungen",
   "externalLinkInvalid": "Der externe Link ist ungültig",
   "iconPersist": "Das App-Symbol konnte nicht dauerhaft gespeichert werden. Prüfe die Schreibrechte am Speicherort der App und versuche es erneut.",
+  "serviceProxyWebOnly": "Ein Proxy-Browser kann nur HTTP- oder HTTPS-Dienste öffnen.",
   "proxyBrowserDynamic": "Wählen Sie eine lauschende D-Weiterleitung",
   "proxyBrowserMissing": "{{browser}} wurde nicht gefunden. Installieren Sie zuerst den Browser",
   "proxyBrowserFailed": "Proxy-Browser kann nicht gestartet werden. Prüfen Sie den Zugriff auf das Anwendungsdatenverzeichnis",

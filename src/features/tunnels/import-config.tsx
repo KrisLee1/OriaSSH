@@ -263,11 +263,15 @@ export function ImportConfigReview({
     preview.rules.filter((r) => !r.commandOmitted).map((r) => r.id),
   );
   const [selectedServices, setSelectedServices] = useState<string[]>([]);
+  const [openReviews, setOpenReviews] = useState<Set<string>>(() => new Set());
+  const reviewSources = new Map(preview.services?.map(service => [service.id, service]));
   const [reuseHosts, setReuseHosts] = useState<Record<string, string>>({});
   const [reuseLogins, setReuseLogins] = useState<
     NonNullable<ImportChoices["reuseLogins"]>
   >({});
   const [forwardOnly, setForwardOnly] = useState(false);
+  const automaticServices = importAutomaticServices(preview, selected, selectedServices);
+  const serviceCount = selectedServices.length + automaticServices.length;
   const selection = workspace
     ? importDependencies(
         preview,
@@ -529,6 +533,11 @@ export function ImportConfigReview({
             {t("sharing.importHint", { ns: "commands" })}
           </p>
           {preview.services.map((service) => {
+            const sharedReview = service.reviewSourceId ? reviewSources.get(service.reviewSourceId) : undefined;
+            const ownerId = service.hostIds?.[0];
+            const source = preview.hosts.find(host => host.id === ownerId);
+            const destination = ownerId && reused(ownerId);
+            const owner = destination ? hosts.find(host => host.id === destination) : source;
             return (
               <section
                 className={cn(
@@ -550,7 +559,7 @@ export function ImportConfigReview({
                       )
                     }
                   />
-                  {service.name}
+                  {[service.name, owner?.name].filter(Boolean).join(" · ")}
                 </label>
                 {service.conflict && (
                   <p className="muted">
@@ -560,17 +569,43 @@ export function ImportConfigReview({
                 <p className="muted">
                   {t("sharing.linksHint", { ns: "commands" })}
                 </p>
-                <details>
+                <details onToggle={sharedReview ? event => {
+                  if (event.target !== event.currentTarget) return;
+                  const open = event.currentTarget.open;
+                  setOpenReviews(current => {
+                    const next = new Set(current);
+                    if (open) next.add(service.id);
+                    else next.delete(service.id);
+                    return next;
+                  });
+                } : undefined}>
                   <summary>{t("sharing.review", { ns: "commands" })}</summary>
-                  <ServiceReview
-                    service={service}
-                    endpoint={t("boundTargetHint", { ns: "commands" })}
-                  />
+                  {(!sharedReview || openReviews.has(service.id)) && <ServiceReview
+                    service={sharedReview ? { ...service, actions: sharedReview.actions, control: sharedReview.control } : service}
+                    endpoint={destination && owner ? owner.name : service.endpoint || owner?.name || ""}
+                  />}
                 </details>
               </section>
             );
           })}
         </>
+      )}
+      {automaticServices.length > 0 && (
+        <section className="import-entry themed-surface" aria-label={t("importAutoServices")}>
+          <h3>{t("importAutoServices")} · {automaticServices.length}</h3>
+          <ul className="grid min-w-0 gap-1">
+            {automaticServices.map(rule => {
+              const reusedId = reused(rule.hostId);
+              const host = reusedId ? hosts.find(item => item.id === reusedId) : preview.hosts.find(item => item.id === rule.hostId);
+              return (
+                <li key={rule.id} className="grid min-w-0 wrap-anywhere">
+                  <span>{rule.name} · {host?.name ?? rule.hostId}</span>
+                  <code>{rule.path}</code>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
       )}
       {preview.rules.some((r) => r.commandOmitted) && (
         <label className="check-field">
@@ -623,19 +658,34 @@ export function ImportConfigReview({
           {workspace
             ? t("importWorkspaceSelection", {
                 hosts: newHostCount,
-                services: selectedServices.length,
+                services: serviceCount,
                 forwards: selected.length,
               })
-            : selectedServices.length
+            : serviceCount
               ? t("sharing.importSelected", {
                   ns: "commands",
-                  services: selectedServices.length,
+                  services: serviceCount,
                   forwards: selected.length,
                 })
               : t("importSelected", { count: selected.length })}
         </Button>
       </ModalActions>
     </>
+  );
+}
+
+export function importAutomaticServices(
+  preview: ImportPreview,
+  ruleIds: string[],
+  serviceIds: string[],
+) {
+  const selectedRules = new Set(ruleIds);
+  const selectedServices = new Set(serviceIds);
+  const boundRules = new Set(preview.services
+    ?.filter(service => selectedServices.has(service.id))
+    .flatMap(service => service.ruleIds));
+  return preview.rules.filter(rule =>
+    rule.kind === "L" && selectedRules.has(rule.id) && !boundRules.has(rule.id),
   );
 }
 
@@ -659,9 +709,11 @@ export function importDependencies(
   }
   for (const service of preview.services ?? []) {
     if (!serviceIds.includes(service.id)) continue;
-    pending.push(...(service.hostIds ?? []));
-    for (const [hostId, loginId] of Object.entries(service.loginByHost ?? {})) {
-      addBinding(hostId, loginId);
+    const owner = service.hostIds?.[0];
+    if (owner) {
+      pending.push(owner);
+      const login = service.loginByHost?.[owner];
+      if (typeof login === "string") addBinding(owner, login);
     }
   }
   const sources = new Map(

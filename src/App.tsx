@@ -106,7 +106,7 @@ import {
   type AutomaticAttempt,
 } from "./features/hosts/host-auth";
 import { addedHosts, copyHostDraft } from "./features/hosts/host-collection";
-import { serviceHostIds } from "./features/commands/service-target";
+import { serviceHostId } from "./features/commands/service-target";
 import { OpenServiceButton } from "./features/tunnels/service-protocol";
 import { SettingsDialog, type SettingsCategory } from "./components/settings/settings-dialog";
 import {
@@ -446,6 +446,7 @@ export function App() {
     return () => window.removeEventListener("focus", focus);
   }, [accept, setError]);
   const copyRule = (rule: Rule) => {
+    setRuleServiceIds(data.services?.filter(service => service.ruleIds.includes(rule.id) && serviceHostId(service, data) === rule.hostId).map(service => service.id));
     setRuleDraft({
       ...rule,
       id: "",
@@ -458,7 +459,7 @@ export function App() {
     if (busy || !bridge.desktop) return;
     const host = managedHosts.find((item) => item.id === hostId);
     const service = data.services?.find((item) => item.id === serviceId);
-    if (!host || host.diagnostics.length || !service || !serviceHostIds(service, data).includes(hostId)) return;
+    if (!host || host.diagnostics.length || !service || serviceHostId(service, data) !== hostId) return;
     const draft = serviceLocalForward(hostId, service, data.rules);
     if (!draft) return;
     const rule = { ...draft, id: crypto.randomUUID() };
@@ -740,7 +741,7 @@ export function App() {
   const inspectedHost = inspected && data.hosts.find((host) => host.id === inspected.hostId);
   const inspectedLogin = inspected && resolvedLogin(inspectedHost, inspected.loginIdentityId);
   const inspectedServices = inspected?.kind === "L" && inspectedHost
-    ? (data.services ?? []).filter(service => serviceHostIds(service, data).includes(inspectedHost.id))
+    ? (data.services ?? []).filter(service => serviceHostId(service, data) === inspectedHost.id)
     : [];
   const inspectedServiceId = inspected && inspectedHost && inspectedServices.length
     ? localForwardServiceIds(inspectedHost, [inspected], inspectedServices).get(inspected.id)
@@ -2236,7 +2237,7 @@ function TunnelCanvas({
     for (const { host, rules } of groups) {
       if (!host || !rules.some(rule => rule.kind === "L")) continue;
       const services = (data.services ?? []).filter(
-        service => serviceHostIds(service, data).includes(host.id),
+        service => serviceHostId(service, data) === host.id,
       );
       const byId = new Map(services.map(service => [service.id, service]));
       for (const [ruleId, serviceId] of localForwardServiceIds(host, rules, services)) {

@@ -206,6 +206,710 @@ fn exec(host: &str, program: &str) -> Command {
     }
 }
 
+const FORWARD_LOGIN: &str = "91132d75-f922-41bd-bb52-919eff7be26e";
+
+fn forwarding_fixture() -> Fixture {
+    let mut target = host("development", "developer");
+    target.logins.push(LoginIdentity {
+        id: FORWARD_LOGIN.into(),
+        label: "Operator".into(),
+        user: "operator".into(),
+        auth_method: AuthMethod::Agent,
+        identity_files: vec![],
+    });
+    let fixture = Fixture::new(vec![target]);
+    fixture
+        .state
+        .config
+        .lock()
+        .unwrap()
+        .rules
+        .push(crate::model::Rule {
+            id: "vnc".into(),
+            host_id: "development".into(),
+            target_host: "127.0.0.1".into(),
+            target_port: 5900,
+            ..Default::default()
+        });
+    fixture
+}
+
+fn forward_start(login: Option<&str>) -> Command {
+    Command::ForwardStart {
+        id: "vnc".into(),
+        login: login.map(str::to_owned),
+    }
+}
+
+#[test]
+fn config_inventory_and_service_open_keep_same_name_services_on_their_own_hosts() {
+    let fixture = forwarding_fixture();
+    let mut cfg = fixture.state.config.lock().unwrap();
+    cfg.hosts.push(host("backup", "tester"));
+    let base = cfg.rules[0].clone();
+    for (id, host_id) in [("dev-alt", "development"), ("backup-only", "backup")] {
+        cfg.rules.push(crate::model::Rule {
+            id: id.into(),
+            host_id: host_id.into(),
+            ..base.clone()
+        });
+    }
+    for (id, host_id, forward_ids) in [
+        ("viewer-dev", "development", vec!["vnc", "dev-alt"]),
+        ("viewer-backup", "backup", vec!["backup-only"]),
+    ] {
+        cfg.services.push(serde_json::from_value(json!({
+            "id":id,"name":"VNC","hostIds":[host_id],"ruleIds":forward_ids,
+            "port":5900,"revision":"1","directProtocol":"vnc","noLocalEnvironment":true,"actions":[]
+        })).unwrap());
+    }
+    drop(cfg);
+    let result = fixture.request(Command::ConfigList).unwrap();
+    let cfg = fixture.state.config.lock().unwrap();
+    let select = |service: &str, forward: Option<&str>| {
+        remote::open_service::select_start(
+            &fixture.state,
+            &cfg,
+            &cfg.hosts,
+            &cfg.agent_access.agents[OWNER],
+            service.into(),
+            forward.map(str::to_owned),
+            None,
+            |_| true,
+        )
+    };
+    for (host_id, expected_service, expected_forwards) in [
+        ("development", "viewer-dev", json!(["dev-alt", "vnc"])),
+        ("backup", "viewer-backup", json!(["backup-only"])),
+    ] {
+        let service = result["services"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == "VNC" && s["hostId"] == host_id)
+            .unwrap();
+        assert_eq!(service["id"], expected_service);
+        assert_eq!(service["startForwardIds"], expected_forwards);
+        for rule in &cfg.rules {
+            if rule.host_id == host_id {
+                assert!(matches!(select(expected_service, Some(&rule.id)),
+                    Ok(remote::Target::StartOpen {service, forward, ..})
+                    if service == expected_service && forward == rule.id));
+            } else {
+                assert!(matches!(select(expected_service, Some(&rule.id)),
+                    Err(error) if error == "service_forward_required"));
+            }
+        }
+    }
+    assert!(matches!(select("viewer-dev", None), Err(error) if error == "ambiguous_forward"));
+    assert!(matches!(select("viewer-backup", None),
+        Ok(remote::Target::StartOpen {forward, ..}) if forward == "backup-only"));
+}
+
+#[test]
+fn config_inventory_exposes_only_visible_start_forwards_for_legacy_shared_services() {
+    let fixture = forwarding_fixture();
+    let mut cfg = fixture.state.config.lock().unwrap();
+    cfg.hosts.push(host("backup", "tester"));
+    cfg.services.push(serde_json::from_value(json!({
+        "id":"viewer","name":"VNC","hostIds":["development","backup"],
+        "ruleIds":["vnc","public"],"port":5900,"revision":"1","noLocalEnvironment":true,"actions":[]
+    })).unwrap());
+    cfg.services.push(
+        serde_json::from_value(json!({
+            "id":"other","name":"Other","hostIds":["development"],"ruleIds":[],
+            "port":5900,"revision":"1","noLocalEnvironment":true,"actions":[]
+        }))
+        .unwrap(),
+    );
+    let base = cfg.rules[0].clone();
+    for (id, host_id, bind, port) in [
+        ("backup-legacy", "backup", "127.0.0.1", 5900),
+        ("ambiguous-legacy", "development", "127.0.0.1", 5900),
+        ("public", "development", "0.0.0.0", 5900),
+        ("different-port", "backup", "127.0.0.1", 443),
+    ] {
+        cfg.rules.push(crate::model::Rule {
+            id: id.into(),
+            host_id: host_id.into(),
+            bind_address: bind.into(),
+            target_port: port,
+            ..base.clone()
+        });
+    }
+    let rules = cfg.rules.clone();
+    let hosts = cfg.hosts.clone();
+    crate::commands::service_owners::normalize_services(&mut cfg.services, &rules);
+    crate::commands::service_owners::bind_inferred_forwards(&mut cfg.services, &rules, &hosts);
+    let backup_id = cfg
+        .services
+        .iter()
+        .find(|s| s.owner_host() == Some("backup"))
+        .unwrap()
+        .id
+        .clone();
+    drop(cfg);
+    let inventory = || fixture.request(Command::ConfigList).unwrap();
+    let result = inventory();
+    let cards = result["services"].as_array().unwrap();
+    for (owner, expected) in [("development", "vnc"), ("backup", "backup-legacy")] {
+        let viewer = cards
+            .iter()
+            .find(|s| s["name"] == "VNC" && s["hostId"] == owner)
+            .unwrap();
+        assert_eq!(viewer["startForwardIds"], json!([expected]));
+    }
+    fixture.edit(|agent, _| {
+        agent.excluded_hosts.insert("backup".into());
+    });
+    assert_eq!(inventory(), result);
+    assert!(fixture
+        .request(Command::ServiceOpenForward {
+            id: backup_id,
+            forward: Some("backup-legacy".into()),
+            login: None,
+        })
+        .is_err());
+
+    // A legacy policy can disclose the service on both hosts but only one host's forwards.
+    fixture.edit(|agent, hosts| {
+        *agent = Agent::default();
+        agent
+            .caps
+            .extend([Capability::Service, Capability::Forward]);
+        agent.general_modes.insert(Capability::Service, Mode::Allow);
+        agent.legacy_config.insert(
+            hosts[0].id.clone(),
+            (
+                identity(&hosts[0]),
+                BTreeMap::from([(Capability::Forward, Mode::Allow)]),
+            ),
+        );
+    });
+    let partial = inventory();
+    assert_eq!(partial["services"][0]["startForwardIds"], json!(["vnc"]));
+    assert!(partial["forwards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|r| r["hostId"] == "development"));
+}
+
+#[test]
+fn splitting_a_service_moves_only_the_target_hosts_action_permissions() {
+    let fixture = Fixture::new(vec![host("first", "alice"), host("second", "bob")]);
+    fixture.edit(|agent, hosts| {
+        for h in hosts {
+            let endpoint = authorize(agent, h, None, true, false);
+            agent
+                .remember_service_action(&endpoint, "old", "run", "old-review", Mode::Deny)
+                .unwrap();
+        }
+    });
+    fixture
+        .state
+        .config
+        .lock()
+        .unwrap()
+        .agent_access
+        .migrate_service_id("second", "old", "copy");
+    fixture.edit(|agent, hosts| {
+        for h in hosts {
+            let endpoint = agent.resolve_login(h, None).unwrap();
+            let (expected, absent) = if h.id == "first" {
+                ("old", "copy")
+            } else {
+                ("copy", "old")
+            };
+            assert_eq!(
+                agent.service_action_mode(&endpoint, expected, "run", "new-review"),
+                Some(Mode::Deny)
+            );
+            assert_eq!(
+                agent.service_action_mode(&endpoint, absent, "run", "new-review"),
+                None
+            );
+        }
+    });
+}
+
+#[test]
+fn desktop_managed_account_is_bound_to_the_reviewed_target_and_route() {
+    let fixture = forwarding_fixture();
+    let host_id = "development";
+    let change = |login: &str, enabled: bool, reviewed: bool| {
+        let cfg = fixture.state.config.lock().unwrap();
+        let revision = cfg.agent_access.revision;
+        let preview =
+            reviewed.then(|| permission_preview_key(&cfg, &fixture.state.configured_hosts(&cfg)));
+        drop(cfg);
+        edit_policy(
+            &fixture.state,
+            revision,
+            Edit::ManagedAccount {
+                agent: OWNER.into(),
+                host: host_id.into(),
+                login: login.into(),
+                enabled,
+                preview,
+            },
+        )
+    };
+    let primary = crate::model::primary_login_id(host_id);
+    fixture.edit(|actor, hosts| {
+        authorize(actor, &hosts[0], None, true, false);
+        actor
+            .general_modes
+            .insert(Capability::FileDelete, Mode::Deny);
+    });
+    assert_eq!(
+        change(FORWARD_LOGIN, true, false).unwrap_err(),
+        "stale_policy"
+    );
+    change(FORWARD_LOGIN, true, true).unwrap();
+    let command = |login: &str| {
+        fixture.request(Command::ExecAs {
+            host: host_id.into(),
+            login: login.into(),
+            argv: vec!["/opt/fixture".into()],
+        })
+    };
+    assert_eq!(command(FORWARD_LOGIN).unwrap()["status"], "starting");
+    assert_eq!(command(&primary).unwrap()["status"], "waiting_for_approval");
+    fixture.edit(|actor, hosts| {
+        let target = actor.resolve_login(&hosts[0], Some(FORWARD_LOGIN)).unwrap();
+        assert_eq!(
+            actor.resolve_login(&hosts[0], None).unwrap().login_id(),
+            primary
+        );
+        assert_eq!(actor.local_access, Mode::Ask);
+        assert_eq!(
+            actor.ssh_mode_for(&target, Capability::FileDelete),
+            Mode::Deny
+        );
+    });
+    fixture.state.config.lock().unwrap().hosts[0].port += 1;
+    assert_eq!(command(FORWARD_LOGIN).unwrap_err(), "managed_route_changed");
+    let snapshot = || {
+        view(&fixture.state)["agents"][0]["accountPolicies"][host_id]["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == FORWARD_LOGIN)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(snapshot()["managedRouteChanged"], true);
+    change(FORWARD_LOGIN, true, true).unwrap();
+    assert_eq!(snapshot()["managedRouteChanged"], false);
+    assert_eq!(command(FORWARD_LOGIN).unwrap()["status"], "starting");
+    change(FORWARD_LOGIN, false, false).unwrap();
+    assert_eq!(snapshot()["managed"], false);
+    assert_ne!(command(FORWARD_LOGIN).unwrap()["status"], "starting");
+    change(FORWARD_LOGIN, true, true).unwrap();
+    fixture.edit(|actor, hosts| {
+        actor
+            .remember_service_account(&hosts[0], FORWARD_LOGIN, hosts)
+            .unwrap();
+    });
+    assert_eq!(snapshot()["serviceAccess"], true);
+    let cfg = fixture.state.config.lock().unwrap();
+    let revision = cfg.agent_access.revision;
+    let preview = permission_preview_key(&cfg, &fixture.state.configured_hosts(&cfg));
+    drop(cfg);
+    edit_policy(
+        &fixture.state,
+        revision,
+        Edit::ClearSshOverrides {
+            agent: OWNER.into(),
+            preview: Some(preview),
+        },
+    )
+    .unwrap();
+    let restored = snapshot();
+    assert_eq!(restored["managed"], false);
+    assert_eq!(restored["serviceAccess"], false);
+    assert_eq!(restored["mode"], "allow");
+    fixture.edit(|actor, hosts| {
+        authorize(actor, &hosts[0], Some(FORWARD_LOGIN), false, true);
+    });
+    assert_eq!(
+        change(FORWARD_LOGIN, true, true).unwrap_err(),
+        "account_not_allowed"
+    );
+}
+
+#[test]
+fn forward_selects_only_an_eligible_target_account_and_respects_the_default() {
+    let fixture = forwarding_fixture();
+    let primary = crate::model::primary_login_id("development");
+    fixture.edit(|actor, hosts| {
+        authorize(actor, &hosts[0], Some(FORWARD_LOGIN), false, false);
+        authorize(actor, &hosts[0], None, false, true);
+    });
+    let wait = |request: Value| {
+        let id = request["operationId"].as_str().unwrap();
+        fixture.request(Command::Wait { id: id.into() }).unwrap()
+    };
+    let logins = || {
+        fixture
+            .request(Command::HostLogins {
+                host: "development".into(),
+            })
+            .unwrap()
+    };
+    assert_eq!(logins()["currentLoginId"], FORWARD_LOGIN);
+    assert!(logins()["defaultLoginId"].is_null());
+    let implicit = wait(fixture.request(forward_start(None)).unwrap());
+    assert_eq!(implicit["decision"]["loginId"], FORWARD_LOGIN);
+    assert_eq!(
+        fixture.request(forward_start(Some(&primary))).unwrap_err(),
+        "account_not_allowed"
+    );
+    fixture.edit(|actor, hosts| {
+        authorize(actor, &hosts[0], None, false, false);
+        assert!(actor.account_policies["development"]
+            .default_login
+            .is_none());
+    });
+    assert_eq!(
+        fixture.request(forward_start(None)).unwrap_err(),
+        "account_selection_required"
+    );
+    assert_eq!(
+        fixture.request(forward_start(Some("missing"))).unwrap_err(),
+        "account_not_allowed"
+    );
+    let inventory = fixture
+        .request(Command::List {
+            kind: draft::Resource::Host,
+        })
+        .unwrap();
+    assert_eq!(inventory["items"][0]["accountSelectionRequired"], true);
+    let selected = wait(fixture.request(forward_start(Some(&primary))).unwrap());
+    assert_eq!(selected["decision"]["loginId"], primary);
+    fixture.edit(|actor, hosts| {
+        authorize(actor, &hosts[0], None, true, false);
+    });
+    let default = wait(fixture.request(forward_start(None)).unwrap());
+    let explicit = wait(fixture.request(forward_start(Some(FORWARD_LOGIN))).unwrap());
+    assert_eq!(default["decision"]["loginId"], primary);
+    assert_eq!(explicit["decision"]["loginId"], FORWARD_LOGIN);
+    assert_ne!(default["operationId"], explicit["operationId"]);
+    fixture.edit(|actor, hosts| {
+        let scope = actor.account_policies.get_mut("development").unwrap();
+        scope.accounts.get_mut(&primary).unwrap().mode = Mode::Deny;
+        assert_eq!(
+            actor.resolve_login(&hosts[0], None).unwrap_err(),
+            "account_not_allowed"
+        );
+        actor
+            .account_policies
+            .get_mut("development")
+            .unwrap()
+            .default_login = None;
+        assert_eq!(
+            actor.resolve_login(&hosts[0], None).unwrap().login_id(),
+            FORWARD_LOGIN
+        );
+    });
+}
+
+#[test]
+fn a_stale_jump_login_does_not_hide_the_only_authorized_transit_account() {
+    let fixture = forwarding_fixture();
+    fixture.edit(|actor, hosts| {
+        let host = &hosts[0];
+        authorize(actor, host, None, false, true);
+        authorize(actor, host, Some(FORWARD_LOGIN), false, true);
+        assert!(actor.resolve_transit(host).is_err());
+        let primary = crate::model::primary_login_id(&host.id);
+        actor
+            .account_policies
+            .get_mut(&host.id)
+            .unwrap()
+            .accounts
+            .get_mut(&primary)
+            .unwrap()
+            .user = "former-user".into();
+        assert_eq!(
+            actor.resolve_transit(host).unwrap().login_id(),
+            FORWARD_LOGIN
+        );
+        assert!(actor.resolve_login(host, None).is_err());
+    });
+}
+
+#[test]
+fn forward_keeps_the_explicit_account_through_first_host_approval() {
+    for decision in [Decision::Once, Decision::Always] {
+        let fixture = forwarding_fixture();
+        let request = fixture.request(forward_start(Some(FORWARD_LOGIN))).unwrap();
+        let id = request["operationId"].as_str().unwrap();
+        let pending = &view(&fixture.state)["pending"][0];
+        assert_eq!(pending["candidates"][0]["selectedLogin"], FORWARD_LOGIN);
+        assert!(pending["candidates"][0]["accountChoices"].is_null());
+        decide_selected(
+            &fixture.state,
+            id,
+            decision,
+            BTreeSet::from(["development".into()]),
+        )
+        .unwrap();
+        let resumed = fixture.request(Command::Wait { id: id.into() }).unwrap();
+        assert_eq!(resumed["operationId"], id);
+        assert_eq!(resumed["decision"]["loginId"], FORWARD_LOGIN, "{resumed}");
+        if resumed["status"] == "waiting_for_approval" {
+            decide(&fixture.state, id, Decision::Once).unwrap();
+        }
+        let starting = fixture.request(Command::Wait { id: id.into() }).unwrap();
+        assert_eq!(starting["status"], "starting");
+        assert_eq!(starting["decision"]["loginId"], FORWARD_LOGIN);
+    }
+}
+
+#[test]
+fn listening_forward_uses_its_actual_login_for_status_and_open() {
+    let fixture = forwarding_fixture();
+    let mut cfg = fixture.state.config.lock().unwrap();
+    cfg.rules[0].service_protocol = Some(crate::model::ServiceProtocol::Vnc);
+    let mut active = cfg.rules[0].clone();
+    active.login_identity_id = Some(FORWARD_LOGIN.into());
+    let endpoint = cfg.hosts[0].login(Some(FORWARD_LOGIN)).unwrap();
+    drop(cfg);
+    fixture.edit(|actor, hosts| {
+        authorize(actor, &hosts[0], None, false, false);
+        authorize(actor, &hosts[0], Some(FORWARD_LOGIN), false, false);
+    });
+    let id = active.id.clone();
+    let generation = "agent:fixture:run";
+    fixture
+        .state
+        .runtime_rules
+        .lock()
+        .unwrap()
+        .insert(id.clone(), active);
+    fixture
+        .state
+        .generations
+        .lock()
+        .unwrap()
+        .insert(id.clone(), generation.into());
+    fixture.state.runtimes.lock().unwrap().insert(
+        id.clone(),
+        crate::model::Runtime {
+            run_id: generation.into(),
+            rule_id: id.clone(),
+            status: "listening".into(),
+            host_snapshot: Some(endpoint),
+            bound_port: Some(45900),
+            ..Default::default()
+        },
+    );
+    let status = fixture
+        .request(Command::ForwardStatus { id: id.clone() })
+        .unwrap();
+    assert_eq!(status["openServiceButton"]["enabled"], true);
+    assert_eq!(status["configurationChanged"], false);
+    let open = |vnc| {
+        fixture.request(Command::OpenService {
+            vnc,
+            service: None,
+            forward: Some(id.clone()),
+            browser: None,
+        })
+    };
+    let request = open(false).unwrap();
+    let receipt = fixture
+        .request(Command::Wait {
+            id: request["operationId"].as_str().unwrap().into(),
+        })
+        .unwrap();
+    assert_eq!(receipt["decision"]["loginId"], FORWARD_LOGIN);
+    fixture.state.config.lock().unwrap().rules[0].service_protocol = None;
+    assert_eq!(open(false).unwrap_err(), "service_protocol_required");
+    let request = open(true).unwrap();
+    let pending = view(&fixture.state);
+    let review = pending["pending"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|review| review["id"] == request["operationId"])
+        .unwrap();
+    assert_eq!(
+        review["summary"]["runtime"]["resource"]["serviceUrl"],
+        "vnc://127.0.0.1:45900/"
+    );
+    assert_eq!(
+        review["summary"]["runtime"]["resource"]["client"],
+        "oriassh"
+    );
+    fixture.state.config.lock().unwrap().rules[0].service_protocol =
+        Some(crate::model::ServiceProtocol::Https);
+    assert_eq!(open(true).unwrap_err(), "vnc_protocol_mismatch");
+    fixture.state.config.lock().unwrap().rules[0].service_protocol = None;
+    fixture.edit(|actor, _| {
+        actor
+            .account_policies
+            .get_mut("development")
+            .unwrap()
+            .accounts
+            .get_mut(FORWARD_LOGIN)
+            .unwrap()
+            .mode = Mode::Deny;
+    });
+    assert_eq!(open(true).unwrap_err(), "account_not_allowed");
+}
+
+#[test]
+fn service_actions_and_connect_keep_pinned_and_forwarding_accounts_separate() {
+    let fixture = forwarding_fixture();
+    let primary = crate::model::primary_login_id("development");
+    fixture.edit(|actor, hosts| {
+        authorize(actor, &hosts[0], None, false, false);
+        authorize(actor, &hosts[0], Some(FORWARD_LOGIN), false, false);
+    });
+    let service = serde_json::from_value(json!({
+        "id":"viewer","name":"Viewer","hostIds":["development"],"ruleIds":["vnc"],"port":5900,
+        "revision":"v1","noLocalEnvironment":true,"directProtocol":"vnc",
+        "actions":[{"id":"start","kind":"custom","label":"Start","command":"fixture-viewer",
+            "timeoutSecs":10,"successCodes":[0],"confirm":true}]
+    }))
+    .unwrap();
+    fixture.state.config.lock().unwrap().services.push(service);
+    let call = |op: &str, login: Option<&str>| {
+        let body = match op {
+            "servicerun" => {
+                json!({"op":op,"id":"viewer","host":"development","action":"start","login":login})
+            }
+            "serviceconnect" => json!({"op":op,"id":"viewer","forward":"vnc","login":login}),
+            _ => json!({"op":op,"id":"viewer","host":"development","login":login}),
+        };
+        fixture.request(serde_json::from_value(body).unwrap())
+    };
+    let review = |request: Value| {
+        view(&fixture.state)["pending"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == request["operationId"])
+            .unwrap()["summary"]
+            .clone()
+    };
+    fixture.state.config.lock().unwrap().services[0]
+        .control
+        .start_action_id = Some("start".into());
+    for op in ["servicerun", "serviceopendirect", "serviceconnect"] {
+        if op == "serviceopendirect" {
+            let request = call(op, None).unwrap();
+            let pending = view(&fixture.state);
+            let card = pending["pending"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["id"] == request["operationId"])
+                .unwrap();
+            assert_eq!(
+                card["candidates"][0]["accountChoices"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                2
+            );
+            assert!(card["candidates"][0]["selectedLogin"].is_null());
+        } else {
+            assert_eq!(call(op, None).unwrap_err(), "account_selection_required");
+        }
+        let summary = review(call(op, Some(FORWARD_LOGIN)).unwrap());
+        assert_eq!(summary["target"]["loginId"], FORWARD_LOGIN);
+    }
+    fixture.state.config.lock().unwrap().services[0]
+        .login_by_host
+        .insert("development".into(), primary.clone());
+    for op in ["servicerun", "serviceopendirect"] {
+        assert_eq!(
+            call(op, Some(FORWARD_LOGIN)).unwrap_err(),
+            "service_account_mismatch"
+        );
+        assert_eq!(
+            review(call(op, None).unwrap())["target"]["loginId"],
+            primary
+        );
+    }
+    let workflow = review(call("serviceconnect", Some(FORWARD_LOGIN)).unwrap());
+    assert_eq!(workflow["target"]["loginId"], primary);
+    assert_eq!(
+        workflow["runtime"]["resource"]["workflow"]["route"][0]["loginId"],
+        FORWARD_LOGIN
+    );
+}
+
+#[test]
+fn terminal_last_reads_the_selected_accounts_command_block() {
+    let fixture = forwarding_fixture();
+    fixture.edit(|actor, hosts| {
+        for (session_id, login) in [
+            ("desktop-primary", None),
+            ("desktop-operator", Some(FORWARD_LOGIN)),
+        ] {
+            let endpoint = authorize(actor, &hosts[0], login, false, false);
+            let route = read_agent_route(actor, hosts, &endpoint).unwrap();
+            let pane = serde_json::from_value(json!({
+                "id":session_id,"requestId":session_id,"clientId":"desktop","hostId":"development",
+                "hostName":"development","endpoint":"loopback","routeHostIds":["development"],
+                "loginId":login,"label":"test","phase":"running","revision":1,
+                "startedAt":1,"submitted":true,"cols":80,"rows":24
+            }))
+            .unwrap();
+            let _ = fixture.state.terminals.register(pane).unwrap();
+            fixture
+                .state
+                .terminals
+                .bind_command_route(session_id, route);
+            fixture
+                .state
+                .terminals
+                .record_command(
+                    session_id,
+                    "desktop",
+                    "whoami".into(),
+                    "/fixture".into(),
+                    endpoint.user,
+                    false,
+                )
+                .unwrap();
+        }
+    });
+    fixture.state.terminals.select_pane_groups(vec![vec![
+        "desktop-primary".into(),
+        "desktop-operator".into(),
+    ]]);
+    fixture
+        .state
+        .terminals
+        .select_panes(vec!["desktop-primary".into(), "desktop-operator".into()]);
+    let panes = fixture.request(Command::TerminalPanes).unwrap();
+    assert_eq!(panes["sessions"].as_array().unwrap().len(), 2, "{panes}");
+    let last = |login: Option<&str>| {
+        fixture.request(Command::TerminalLast {
+            host: "development".into(),
+            login: login.map(str::to_owned),
+        })
+    };
+    assert_eq!(last(None).unwrap_err(), "account_selection_required");
+    let started = last(Some(FORWARD_LOGIN)).unwrap();
+    let id = started["operationId"].as_str().unwrap();
+    let requests = fixture.state.agent_requests.lock().unwrap();
+    let Work::Remote(job) = &requests.entries[id].work else {
+        panic!("expected terminal read")
+    };
+    let mut reply = json!({"status":"completed"});
+    job.receipt_scope()
+        .load_desktop_commands(&fixture.state, OWNER, &mut reply)
+        .unwrap();
+    assert_eq!(reply["result"]["output"], "operator");
+}
+
 #[test]
 fn full_ssh_uses_the_dedicated_default_and_keeps_terminal_and_configuration_independent() {
     let mut endpoint = host("development", "administrator");
@@ -534,6 +1238,7 @@ fn service_approval_survives_display_edits_and_is_bound_to_the_command_and_route
     });
 
     let start = || Command::ServiceRun {
+        login: None,
         id: "release".into(),
         host: "deployment".into(),
         action: "inspect".into(),
@@ -693,7 +1398,7 @@ fn software_drafts_cannot_schedule_unattended_desktop_ssh() {
     let reply = fixture
         .request(Command::Preview {
             draft: serde_json::from_value(json!({
-                "hostId":"development",
+                "hostId":"development","service":{"name":"web","port":8080},
                 "forward":{"name":"Fixture","kind":"L","bindAddress":"127.0.0.1","bindPort":0,
                     "targetHost":"localhost","targetPort":8080,"autoConnect":true}
             }))
@@ -701,4 +1406,333 @@ fn software_drafts_cannot_schedule_unattended_desktop_ssh() {
         })
         .unwrap_err();
     assert_eq!(reply, "desktop_settings_required");
+}
+
+#[test]
+fn starting_a_forward_to_open_a_service_checks_both_permissions_and_the_reviewed_target() {
+    let fixture = forwarding_fixture();
+    let service = serde_json::from_value(json!({
+        "id":"viewer","name":"VNC","hostIds":["development"],"ruleIds":["vnc"],"port":5900,
+        "revision":"v1","noLocalEnvironment":true,"directProtocol":"vnc","actions":[]
+    }))
+    .unwrap();
+    fixture.state.config.lock().unwrap().services.push(service);
+    fixture.edit(|agent, hosts| {
+        authorize(agent, &hosts[0], Some(FORWARD_LOGIN), true, false);
+    });
+    let mode = |cap, mode| {
+        fixture.edit(|agent, _| {
+            agent.general_modes.insert(cap, mode);
+        })
+    };
+    let open = |via: Option<&str>| {
+        fixture.request(Command::ServiceOpenForward {
+            id: "viewer".into(),
+            forward: via.map(str::to_owned),
+            login: None,
+        })
+    };
+    for cap in [Capability::OpenService, Capability::RunLocal] {
+        mode(cap, Mode::Deny);
+        assert_eq!(open(None).unwrap_err(), "denied");
+        mode(cap, Mode::Allow);
+    }
+    mode(Capability::RunLocal, Mode::Ask);
+    let receipt = open(None).unwrap();
+    assert_eq!(receipt["status"], "waiting_for_approval");
+    let id = receipt["operationId"].as_str().unwrap();
+    let pending = view(&fixture.state);
+    let resource = &pending["pending"][0]["summary"]["runtime"]["resource"];
+    assert_eq!(resource["startForward"], true);
+    assert_eq!(resource["client"], "oriassh");
+    assert_eq!(resource["targetPort"], 5900);
+    fixture.state.config.lock().unwrap().rules[0].target_port = 5901;
+    assert_eq!(
+        decide_selected(
+            &fixture.state,
+            id,
+            Decision::Once,
+            BTreeSet::from(["development".into()])
+        )
+        .unwrap_err(),
+        "scope_changed"
+    );
+    assert_eq!(open(Some("vnc")).unwrap_err(), "service_forward_required");
+    fixture.state.config.lock().unwrap().rules[0].target_port = 5900;
+    fixture.state.config.lock().unwrap().rules[0].target_host = "another-host.invalid".into();
+    assert_eq!(open(Some("vnc")).unwrap_err(), "service_forward_required");
+    fixture.state.config.lock().unwrap().rules[0].target_host = "127.0.0.1".into();
+    fixture.state.config.lock().unwrap().rules[0].bind_address = "0.0.0.0".into();
+    assert_eq!(open(Some("vnc")).unwrap_err(), "service_forward_required");
+    {
+        let mut cfg = fixture.state.config.lock().unwrap();
+        cfg.rules[0].bind_address = "127.0.0.1".into();
+        cfg.rules[0].no_remote_command = false;
+    }
+    assert_eq!(open(Some("vnc")).unwrap_err(), "service_forward_required");
+    {
+        let mut cfg = fixture.state.config.lock().unwrap();
+        cfg.rules[0].no_remote_command = true;
+        let mut other = cfg.rules[0].clone();
+        other.id = "second".into();
+        cfg.services[0].rule_ids.push(other.id.clone());
+        cfg.rules.push(other);
+    }
+    assert_eq!(open(None).unwrap_err(), "ambiguous_forward");
+    let approved = open(Some("vnc")).unwrap();
+    let id = approved["operationId"].as_str().unwrap();
+    decide(&fixture.state, id, Decision::Deny).unwrap();
+    assert!(fixture.state.runtime_rules.lock().unwrap().is_empty());
+}
+
+#[test]
+fn opening_an_existing_listener_uses_its_account_and_only_requires_open_permission() {
+    let fixture = forwarding_fixture();
+    let (active, endpoint) =
+        {
+            let mut cfg = fixture.state.config.lock().unwrap();
+            cfg.services.push(serde_json::from_value(json!({
+            "id":"viewer","name":"VNC","hostIds":["development"],"ruleIds":["vnc"],"port":5900,
+            "revision":"v1","noLocalEnvironment":true,"directProtocol":"vnc","actions":[]
+        })).unwrap());
+            let mut rule = cfg.rules[0].clone();
+            rule.login_identity_id = Some(FORWARD_LOGIN.into());
+            (rule, cfg.hosts[0].login(Some(FORWARD_LOGIN)).unwrap())
+        };
+    let id = active.id.clone();
+    let generation = "agent:fixture:opened";
+    fixture
+        .state
+        .runtime_rules
+        .lock()
+        .unwrap()
+        .insert(id.clone(), active);
+    fixture
+        .state
+        .generations
+        .lock()
+        .unwrap()
+        .insert(id.clone(), generation.into());
+    fixture.state.runtimes.lock().unwrap().insert(
+        id.clone(),
+        crate::model::Runtime {
+            run_id: generation.into(),
+            rule_id: id.clone(),
+            status: "listening".into(),
+            bound_port: Some(46590),
+            host_snapshot: Some(endpoint),
+            ..Default::default()
+        },
+    );
+    fixture.edit(|agent, hosts| {
+        authorize(agent, &hosts[0], Some(FORWARD_LOGIN), false, false);
+        agent.general_modes.insert(Capability::RunLocal, Mode::Deny);
+        agent
+            .general_modes
+            .insert(Capability::OpenService, Mode::Ask);
+    });
+    let open = |login: Option<&str>| {
+        fixture.request(Command::ServiceOpenForward {
+            id: "viewer".into(),
+            forward: Some(id.clone()),
+            login: login.map(str::to_owned),
+        })
+    };
+    assert_eq!(
+        open(Some(&crate::model::primary_login_id("development"))).unwrap_err(),
+        "forward_account_mismatch"
+    );
+    let request = open(None).unwrap();
+    assert_eq!(request["status"], "waiting_for_approval");
+    let pending = view(&fixture.state);
+    let resource = &pending["pending"][0]["summary"]["runtime"]["resource"];
+    assert!(resource["startForward"].is_null());
+    assert_eq!(resource["serviceUrl"], "vnc://127.0.0.1:46590/");
+    assert_eq!(resource["client"], "oriassh");
+}
+
+#[test]
+fn service_approval_is_once_per_operation_or_remembered_for_only_the_selected_service_account() {
+    for remember in [false, true] {
+        let f = forwarding_fixture();
+        f.edit(|actor, _| actor.host_default = Some(Mode::Ask));
+        for (id, protocol, port) in [("viewer", "vnc", 5900), ("dashboard", "https", 443)] {
+            f.state.config.lock().unwrap().services.push(serde_json::from_value(json!({
+                "name":id, "id":id, "revision":"v1", "hostIds":["development"], "ruleIds":["vnc"],
+                "directProtocol":protocol,"port":port,"actions":[],"noLocalEnvironment":true
+            })).unwrap());
+        }
+        let open = |id: &str| {
+            f.request(Command::ServiceOpenDirect {
+                id: id.into(),
+                host: "development".into(),
+                login: None,
+            })
+            .unwrap()
+        };
+        let receipt = open("viewer");
+        let id = receipt["operationId"].as_str().unwrap();
+        let hosts = BTreeSet::from(["development".into()]);
+        let accounts = BTreeMap::from([("development".into(), FORWARD_LOGIN.into())]);
+        assert_eq!(receipt["status"], "waiting_for_approval");
+        let card = &view(&f.state)["pending"][0];
+        assert_eq!(card["serviceConsent"]["protocol"], "vnc");
+        assert!(card["candidates"][0]["selectedLogin"].is_null());
+        let decision = || {
+            if remember {
+                Decision::Always
+            } else {
+                Decision::Once
+            }
+        };
+        assert_eq!(
+            decide_selected(&f.state, id, decision(), hosts.clone()).unwrap_err(),
+            "account_selection_required"
+        );
+        decide_locked(
+            &f.state,
+            id,
+            decision(),
+            hosts,
+            accounts,
+            &mut f.state.agent_requests.lock().unwrap(),
+        )
+        .unwrap();
+        let started = f.request(Command::Wait { id: id.into() }).unwrap();
+        assert_eq!(started["status"], "starting", "{started}");
+        assert_eq!(started["decision"]["loginId"], FORWARD_LOGIN);
+        f.edit(|actor, hosts| {
+            assert!(actor.temporary_accounts.is_empty());
+            if remember {
+                let scope = &actor.account_policies["development"];
+                assert!(scope.default_login.is_none());
+                let account = &scope.accounts[FORWARD_LOGIN];
+                assert!(account.service_access.is_some());
+                assert_eq!(account.mode, Mode::Ask);
+                assert!(account.grant.ssh_route.is_empty());
+                let endpoint = hosts[0].login(Some(FORWARD_LOGIN)).unwrap();
+                assert_eq!(
+                    actor.ssh_mode_for(&endpoint, Capability::RunLocal),
+                    Mode::Ask
+                );
+            } else {
+                assert!(!actor.account_policies.contains_key("development"));
+            }
+        });
+        let next = open("dashboard");
+        assert_eq!(
+            next["status"],
+            if remember {
+                "starting"
+            } else {
+                "waiting_for_approval"
+            }
+        );
+
+        if remember {
+            let revoke = || {
+                let revision = f.state.config.lock().unwrap().agent_access.revision;
+                edit_policy(
+                    &f.state,
+                    revision,
+                    Edit::RevokeServiceAccess {
+                        agent: OWNER.into(),
+                        host: "development".into(),
+                        login: FORWARD_LOGIN.into(),
+                    },
+                )
+                .unwrap();
+            };
+            revoke();
+            let renewed = open("viewer");
+            let review_id = renewed["operationId"].as_str().unwrap();
+            assert_ne!(review_id, id);
+            let pending = view(&f.state);
+            let card = pending["pending"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|card| card["id"] == review_id)
+                .unwrap();
+            assert_eq!(card["canRemember"], true);
+            decide_selected(
+                &f.state,
+                review_id,
+                Decision::Always,
+                BTreeSet::from(["development".into()]),
+            )
+            .unwrap();
+            assert_eq!(open("dashboard")["status"], "starting");
+
+            let cfg = f.state.config.lock().unwrap();
+            let revision = cfg.agent_access.revision;
+            let preview = permission_preview_key(&cfg, &f.state.configured_hosts(&cfg));
+            drop(cfg);
+            edit_policy(
+                &f.state,
+                revision,
+                Edit::AccountPolicy {
+                    agent: OWNER.into(),
+                    host: "development".into(),
+                    login: FORWARD_LOGIN.into(),
+                    mode: Mode::Ask,
+                    make_default: false,
+                    transit: None,
+                    preview: Some(preview),
+                },
+            )
+            .unwrap();
+            let prompt = open("viewer");
+            let pending = view(&f.state);
+            let card = pending["pending"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|card| card["id"] == prompt["operationId"])
+                .unwrap();
+            assert_eq!(card["canRemember"], false);
+        }
+        f.state.config.lock().unwrap().hosts[0].port += 1;
+        assert_eq!(open("viewer")["status"], "waiting_for_approval");
+    }
+}
+
+#[test]
+fn changing_a_service_under_review_cannot_remember_a_different_endpoint() {
+    let f = forwarding_fixture();
+    f.state.config.lock().unwrap().services.push(
+        serde_json::from_value(json!({
+            "name":"Viewer", "id":"viewer", "revision":"v1","hostIds":["development"], "ruleIds":[],
+            "port":5900,"directProtocol":"vnc","actions":[],"noLocalEnvironment":true
+        }))
+        .unwrap(),
+    );
+    let open = || {
+        f.request(Command::ServiceOpenDirect {
+            id: "viewer".into(),
+            host: "development".into(),
+            login: Some(FORWARD_LOGIN.into()),
+        })
+        .unwrap()
+    };
+    let denied = open();
+    decide(
+        &f.state,
+        denied["operationId"].as_str().unwrap(),
+        Decision::Deny,
+    )
+    .unwrap();
+    let pending = open();
+    f.state.config.lock().unwrap().services[0].port = Some(5901);
+    assert_eq!(
+        decide_selected(
+            &f.state,
+            pending["operationId"].as_str().unwrap(),
+            Decision::Always,
+            BTreeSet::from(["development".into()])
+        )
+        .unwrap_err(),
+        "scope_changed"
+    );
+    f.edit(|actor, _| assert!(actor.account_policies.is_empty()));
 }

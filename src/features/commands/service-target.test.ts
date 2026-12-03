@@ -33,6 +33,7 @@ it("reopens the active run on the card's host before any finished or automatic s
   expect(serviceCommandOutput([elsewhere, stale, status, last, active], service, "first")).toBe(active);
   expect(serviceCommandOutput([elsewhere, stale, status, last], service, "first")).toBe(last);
   expect(serviceCommandOutput([elsewhere, stale, status], service, "first")).toBeUndefined();
+  expect(serviceCommandOutput([elsewhere], service, "second")).toBeUndefined();
 });
 
 it("only shows an active foreground launch or a fresh observation for this login", () => {
@@ -46,6 +47,7 @@ it("only shows an active foreground launch or a fresh observation for this login
   const state = (runs: CommandRun[], facts: ServiceObservation[] = []) =>
     serviceRuntimeState(service, "host", "alice", runs, facts, false);
   expect(state([run])).toBe("foreground-running");
+  expect(serviceRuntimeState(service, "other", "alice", [], [], true)).toBe("unknown");
   for (const change of [{ actionId: logs.id }, { finishedAt: 10 }, { phase: "connecting" },
     { serviceRevision: "v1" }, { hostId: "another" }]) expect(state([{ ...run, ...change }])).toBe("unknown");
   expect(state([], [fact])).toBe("running");
@@ -73,8 +75,9 @@ describe("direct service launch", () => {
     const rule = { ...emptyRule("other"), id: "forward", serviceProtocol: "vnc" as const };
     const service = { ...newService("host"), ruleIds: [rule.id], port: 3000 };
     expect(directProtocol(service, [rule], "host")).toBe("http");
-    expect(directProtocol(service, [rule], "other")).toBe("vnc");
-    expect(directProtocol({ ...service, directProtocol: "https" }, [rule], "other")).toBe("https");
+    expect(directProtocol(service, [rule], "other")).toBeNull();
+    expect(directProtocol({ ...service, hostIds: ["other"] }, [rule], "other")).toBe("vnc");
+    expect(directProtocol({ ...service, directProtocol: "https" }, [rule], "host")).toBe("https");
   });
 });
 const data = {
@@ -87,7 +90,7 @@ const data = {
 describe("forward-provided service execution target", () => {
   it("resolves tray operations only from the current revision and exact saved forward/action", () => {
     const service = {
-      ...newService("ignored-host"),
+      ...newService("host-b"),
       id: "service",
       revision: "v1",
       ruleIds: ["a", "b"],
@@ -110,6 +113,7 @@ describe("forward-provided service execution target", () => {
     for (const invalid of [
       { ...request, revision: "old" },
       { ...request, ruleId: "other" },
+      { ...request, ruleId: "a" },
       { ...request, serviceId: "missing" },
       { ...request, actionId: "removed" },
       { ...request, stopTerminal: true },
@@ -125,15 +129,16 @@ describe("forward-provided service execution target", () => {
       resolveTrayServiceRequest(snapshot, { ...request, stopTerminal: true }),
     ).toBeUndefined();
   });
-  it("takes the host from the selected forward, ignoring the former independent service host", () => {
+  it("rejects unresolved multi-host profiles and foreign forwards", () => {
     const template = {
       ...newService(""),
       hostIds: ["host-a", "host-b"],
       executionHostId: "legacy-host",
       ruleIds: ["a", "b"],
     };
-    expect(serviceTarget(template, data, "a")?.hostId).toBe("host-a");
-    expect(serviceTarget(template, data, "b")?.hostId).toBe("host-b");
+    expect(serviceTarget(template, data, "a")).toBeUndefined();
+    expect(serviceTarget(template, data, "b")).toBeUndefined();
+    expect(serviceTarget({ ...template, hostIds: ["host-a"] }, data, "b")).toBeUndefined();
     expect(serviceTarget(template, data, "other")).toBeUndefined();
     expect(serviceTarget(template, data)).toBeUndefined();
   });

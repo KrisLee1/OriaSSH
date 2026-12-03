@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Modal, ModalActions } from "@/components/tunnel-form";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/toast";
+import { serviceHostId } from "@/features/commands/service-target";
 import { ServiceReview } from "@/features/commands/service-review";
 import * as bridge from "@/lib/bridge";
 import { formatUiError } from "@/lib/ui-message";
@@ -218,8 +219,10 @@ export function ConfigExportDialog({
             ))}
           </SelectionGroup>
           <SelectionGroup title={t("services", { ns: "commands" })}>
-            {services.map((service) => (
-              <div key={service.id} className="grid min-w-0 gap-1">
+            {services.map((service) => {
+              const ownerId = serviceHostId(service, data);
+              const owner = data.hosts.find(host => host.id === ownerId);
+              return <div key={service.id} className="grid min-w-0 gap-1">
                 <label className="check-field min-w-0 wrap-anywhere">
                   <input
                     type="checkbox"
@@ -229,15 +232,15 @@ export function ConfigExportDialog({
                       choose("serviceIds", service.id, e.target.checked)
                     }
                   />
-                  <span>{service.name}</span>
+                  <span>{[service.name, owner?.name].filter(Boolean).join(" · ")}</span>
                 </label>
                 {selection.serviceIds.includes(service.id) &&
                   (service.actions.length > 0 ||
                     service.control?.healthProbe) && (
-                    <ExportServiceReview service={service} />
+                    <ExportServiceReview service={service} endpoint={owner?.name ?? ""} />
                   )}
-              </div>
-            ))}
+              </div>;
+            })}
           </SelectionGroup>
           <SelectionGroup title={t("tunnels")}>
             {data.rules.map((rule) => (
@@ -295,7 +298,7 @@ export function ConfigExportDialog({
   );
 }
 
-function ExportServiceReview({ service }: { service: RemoteService }) {
+function ExportServiceReview({ service, endpoint }: { service: RemoteService; endpoint: string }) {
   const { t } = useTranslation("commands");
   const [open, setOpen] = useState(false);
   return (
@@ -307,7 +310,7 @@ function ExportServiceReview({ service }: { service: RemoteService }) {
       {open && (
         <ServiceReview
           service={service}
-          endpoint={t("boundTargetHint", { ns: "commands" })}
+          endpoint={endpoint}
         />
       )}
     </details>

@@ -235,6 +235,7 @@
   "windowAppearanceInvalid": "Les paramètres d’apparence de la fenêtre sont invalides",
   "externalLinkInvalid": "Le lien externe est invalide",
   "iconPersist": "Impossible d’enregistrer l’icône de l’application. Vérifiez que son emplacement est accessible en écriture, puis réessayez.",
+  "serviceProxyWebOnly": "Un navigateur avec proxy peut uniquement ouvrir des services HTTP ou HTTPS.",
   "proxyBrowserDynamic": "Sélectionnez une redirection D en écoute",
   "proxyBrowserMissing": "{{browser}} est introuvable. Installez d’abord le navigateur",
   "proxyBrowserFailed": "Impossible de lancer le navigateur proxy. Vérifiez l’accès au dossier de données de l’application",

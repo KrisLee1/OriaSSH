@@ -90,6 +90,7 @@ export function requestAction(request: Pending) {
   const { runtime, changes, inventory, loginSwitch } = request.summary ?? {};
   if (inventory) return "agentAccess." + inventory;
   if (loginSwitch) return "agentAccess.switchSshLogin";
+  if (request.serviceConsent) return "agentAccess.openservice";
   if (request.project) return "agentAccess.requestDirectory";
   if (request.kind === "hosts") {
     if (request.adding) return "agentAccess.addDiscoveredHosts";

@@ -27,6 +27,7 @@ fn windows_vnc_prog_id_survives_product_rename() {
 #[cfg(windows)]
 #[test]
 fn empty_protocol_marker_is_not_an_executable_handler() {
+    use crate::service::windows_protocol_handler;
     use windows::core::{w, HSTRING, PCWSTR};
     use windows_sys::Win32::System::Registry::{
         RegDeleteTreeW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ,

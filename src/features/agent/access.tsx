@@ -17,6 +17,7 @@ import {
 } from "@/features/hosts/login-identities";
 import { RemoteFolderPicker } from "@/features/files/remote-folder-picker";
 import { HostIcon } from "@/features/hosts/host-icon";
+import { AccountDelegation } from "./account-delegation";
 import { CapabilityExamples, CliLinkAction } from "./capability-examples";
 import {
   AgentPromptRow,
@@ -46,6 +47,7 @@ import {
   PlusIcon,
   XIcon,
   BoltIcon,
+  ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   InfoIcon,
@@ -403,7 +405,6 @@ interface Summary {
     service?: ProtocolChange<DirectProtocol>;
     forward?: ProtocolChange<ServiceProtocol>;
   };
-  sharedHosts: { id: string; name: string }[];
   affected: {
     services: { id: string; name: string }[];
     forwards: { id: string; name: string; bindAddress?: string; bindPort?: number; running?: { user: string } }[];
@@ -444,7 +445,12 @@ interface Summary {
     delete?: { kind: "host" | "service" | "forward"; id: string };
   };
 }
-interface AccountPolicy {
+export interface AccountPolicy {
+  configured: boolean;
+  managed: boolean;
+  managedRouteChanged?: boolean;
+  serviceAccess: boolean;
+  managedRoute?: RuntimeScope["route"] | null;
   id: string;
   user: string;
   label?: string;
@@ -465,7 +471,13 @@ interface HostAccountPolicy {
   accounts: AccountPolicy[];
   services: { id: string; name: string; actions: { id: string; label: string }[] }[];
 }
-interface Agent {
+export interface Agent {
+  supportsManagedAccounts: boolean;
+  directories?: Record<string, string[]>;
+  projectRoots?: Record<string, string[]>;
+  roots?: Record<string, string[]>;
+  writeRoots?: Record<string, string[]>;
+  defaultPreset?: Preset | null;
   softwarePreset: Preset;
   sshPreset: Preset;
   hostPresets: Record<string, Preset>;
@@ -503,6 +515,7 @@ export interface Pending {
   adding?: boolean;
   forwardName?: string;
   operationCapability?: Capability;
+  serviceConsent?: RuntimeScope["resource"] & { protocol?: string; startForward?: boolean; forwardName?: string };
   project?: { host: string; spec: TaskSpec };
   fixedHosts?: boolean;
   alias?: string | null;
@@ -511,7 +524,7 @@ export interface Pending {
   candidates?: (NonNullable<Summary["target"]> & {
     id: string;
     jumps?: NonNullable<Summary["target"]>[];
-    accountChoices?: LoginChoice[];
+    accountChoices?: (LoginChoice & { canRemember?: boolean })[];
     selectedLogin?: string;
   })[];
   canRemember?: boolean;
@@ -1076,12 +1089,6 @@ function ScopeSummary({
           {" · "}{changes.delete.id}
         </span>
       )}
-      {!!summary.sharedHosts.length && (
-        <span>
-          {t("host")} ·{" "}
-          {summary.sharedHosts.map((h) => h.name).join(" · ")}
-        </span>
-      )}
       {summary.affected && (
         <span>
           {[
@@ -1239,7 +1246,7 @@ function Actions({ request }: { request: Pending }) {
         size="sm"
         onClick={() => openReview({ kind: "hosts", id: request.id })}
       >
-        {t(request.project ? "agentAccess.reviewProject" : "agentAccess.reviewHosts")}
+        {t(request.serviceConsent ? "agentAccess.serviceConsentReview" : request.project ? "agentAccess.reviewProject" : "agentAccess.reviewHosts")}
       </Button>
     );
   }
@@ -1423,7 +1430,9 @@ function RequestBody({ request }: { request: Pending }) {
       )}
       {request.kind === "hosts" && !request.project && request.operationCapability && (
         <span className="break-words text-xs text-muted-foreground">
-          {t("agentAccess." + request.operationCapability)}
+          {request.serviceConsent
+            ? [request.serviceConsent.name, request.serviceConsent.protocol?.toUpperCase()].filter(Boolean).join(" · ")
+            : t("agentAccess." + request.operationCapability)}
         </span>
       )}
       {request.overwrite && (
@@ -1771,6 +1780,13 @@ function HostListReview({ request }: { request: Pending }) {
   const cancel = useRef<HTMLButtonElement>(null);
   const candidates = request.candidates ?? [];
   const project = request.project;
+  const service = request.serviceConsent;
+  const specific = !!(project || service);
+  const serviceHost = service && candidates[0];
+  const serviceLogin = serviceHost && (accounts[serviceHost.id] ?? serviceHost.selectedLogin);
+  const serviceChoice = serviceHost?.accountChoices?.find(choice => choice.id === serviceLogin);
+  const canApprove = !service || !!serviceChoice;
+  const client = service?.protocol === "vnc" ? "OriaSSH VNC" : t("systemDefault");
   const rememberAllHosts = !project && request.allHosts;
   const selected = candidates
     .filter((host) => checked.includes(host.id))
@@ -1799,19 +1815,28 @@ function HostListReview({ request }: { request: Pending }) {
         request.name,
         request.alias,
         request.forwardName,
-        !project && request.operationCapability && t("agentAccess." + request.operationCapability),
+        !specific && request.operationCapability && t("agentAccess." + request.operationCapability),
       ]
         .filter(Boolean)
         .join(" · ")}
       close={closeReview}
       initialFocus={cancel}
     >
+      {service && (
+        <p className="break-words text-sm">
+          {service.startForward
+            ? t("agentAccess.serviceConsentStart", {name: service.name, forward: service.forwardName, client,
+                bind: [service.bindAddress, service.bindPort || t("autoPort")].join(":"),
+                target: [service.targetHost, service.targetPort].join(":")})
+            : t("agentAccess.serviceConsentOpen", {name: service.name, client, url: service.serviceUrl})}
+        </p>
+      )}
       {project && <ProjectReviewScope spec={project.spec} directory />}
       <fieldset className="grid min-w-0 gap-2">
-        <legend className={project ? "sr-only" : "mb-2 text-sm text-muted-foreground"}>
-          {t(project ? "agentAccess.accountAccess" : request.adding ? "agentAccess.selectDiscoveredHosts" : "agentAccess.selectHosts")}
+        <legend className={specific ? "sr-only" : "mb-2 text-sm text-muted-foreground"}>
+          {t(specific ? "agentAccess.accountAccess" : request.adding ? "agentAccess.selectDiscoveredHosts" : "agentAccess.selectHosts")}
         </legend>
-        <div className={project ? "grid min-w-0 gap-2" : "grid max-h-64 gap-2 overflow-auto overscroll-contain rounded-md border border-border p-2"}>
+        <div className={specific ? "grid min-w-0 gap-2" : "grid max-h-64 gap-2 overflow-auto overscroll-contain rounded-md border border-border p-2"}>
           {candidates.map(host => {
             const choices = host.accountChoices ?? [];
             const loginId = accounts[host.id] ?? host.selectedLogin;
@@ -1824,7 +1849,7 @@ function HostListReview({ request }: { request: Pending }) {
             });
             const destination = (
               <span className="min-w-0 break-words">
-                {endpointLabel(endpoint)}
+                {endpoint.user ? endpointLabel(endpoint) : `${host.name} · ${host.address}:${host.port}`}
                 {!!host.jumps?.length && (
                   <span className="mt-1 block text-muted-foreground">
                     {t("agentAccess.hostVia", { route: host.jumps.map(endpointLabel).join(" → ") })}
@@ -1834,7 +1859,7 @@ function HostListReview({ request }: { request: Pending }) {
             );
             return (
               <div key={host.id} className="grid min-w-0 gap-1">
-                {project && request.fixedHosts ? (
+                {specific && request.fixedHosts ? (
                   <div className="flex min-w-0 items-start gap-2 text-sm">
                     <ServerIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
                     {destination}
@@ -1862,7 +1887,7 @@ function HostListReview({ request }: { request: Pending }) {
                       }}
                     >
                       <SelectTrigger className="w-full" aria-label={[host.name, t("agentAccess.accountAccess")].join(" · ")}>
-                        <SelectValue />
+                        <SelectValue placeholder={t("agentAccess.accountAccess")} />
                       </SelectTrigger>
                       <SelectContent>
                         {options.map(item => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}
@@ -1884,31 +1909,34 @@ function HostListReview({ request }: { request: Pending }) {
       {project && request.canRemember !== false && (
         <p className="text-xs text-muted-foreground">{t("agentAccess.projectAccessNotice")}</p>
       )}
+      {service && request.canRemember && (
+        <p className="text-xs text-muted-foreground">{t("agentAccess.serviceConsentScope")}</p>
+      )}
       <ModalActions className="flex-wrap">
-        {!project && (
+        {!specific && (
           <Button ref={cancel} variant="ghost" disabled={busy} onClick={closeReview}>{t("cancel")}</Button>
         )}
-        <Button ref={project ? cancel : undefined} variant="ghost" disabled={busy} onClick={() => void submit("deny")}>
+        <Button ref={specific ? cancel : undefined} variant="ghost" disabled={busy} onClick={() => void submit("deny")}>
           {t("agentAccess.reject")}
         </Button>
-        {project && (
-          <Button variant={request.canRemember === false ? "default" : "outline"} disabled={busy || !selected.length}
+        {specific && (
+          <Button variant={service || request.canRemember === false ? "default" : "outline"} disabled={busy || !selected.length || !canApprove}
             onClick={() => void submit("once")}>
             {t("agentAccess.once")}
           </Button>
         )}
-        {!request.adding && request.canRemember !== false && (
+        {!request.adding && request.canRemember !== false && (!service || !serviceChoice || serviceChoice.canRemember) && (
           <Button
             variant={project ? "default" : "outline"}
             className={rememberAllHosts ? "text-destructive" : undefined}
-            disabled={busy || !(rememberAllHosts ? candidates.length : selected.length)}
+            disabled={busy || !canApprove || !(rememberAllHosts ? candidates.length : selected.length)}
             onClick={() => void submit(rememberAllHosts ? "alwaysAllHosts" : "always")}
           >
-            {t(project ? "agentAccess.addRoot" : rememberAllHosts ? "agentAccess.alwaysAllHosts" : "agentAccess.always")}
+            {t(project ? "agentAccess.addRoot" : service ? "agentAccess.serviceConsentRemember" : rememberAllHosts ? "agentAccess.alwaysAllHosts" : "agentAccess.always")}
           </Button>
         )}
-        {!project && (
-          <Button disabled={busy || !selected.length} onClick={() => void submit("once")}>
+        {!specific && (
+          <Button disabled={busy || !selected.length || !canApprove} onClick={() => void submit("once")}>
             {t(request.adding ? "agentAccess.addDiscoveredHosts" : "agentAccess.once")}
           </Button>
         )}
@@ -2099,16 +2127,18 @@ function HostOperations({ agent, host }: { agent: Agent; host: Host }) {
   );
 }
 
-function HostAccess({ agent, host }: { agent: Agent; host: Host }) {
+function HostAccess({ agent, host, hosts, runs }: { agent: Agent; host: Host; hosts: Host[]; runs: ProjectTask[] }) {
   const { t } = useTranslation("tunnel");
   return (
     <Tabs defaultValue="host" className="min-w-0 gap-4">
       <TabsList variant="soft" className="max-w-full justify-start overflow-x-auto" aria-label={host.name}>
         <TabsTrigger value="host">{t("agentAccess.hostPermissionSection")}</TabsTrigger>
         <TabsTrigger value="account">{t("agentAccess.accountPermissionSection")}</TabsTrigger>
+        <TabsTrigger value="directories">{t("agentAccess.directoryAccess")}</TabsTrigger>
       </TabsList>
       <TabsContent value="host"><HostOperations agent={agent} host={host} /></TabsContent>
       <TabsContent value="account"><AccountPolicies agent={agent} host={host} /></TabsContent>
+      <TabsContent value="directories"><HostDirectories agent={agent} host={host} hosts={hosts} runs={runs} /></TabsContent>
     </Tabs>
   );
 }
@@ -2116,6 +2146,7 @@ function HostAccess({ agent, host }: { agent: Agent; host: Host }) {
 function AccountPolicies({ agent, host }: { agent: Agent; host: Host }) {
   const { t } = useTranslation("tunnel");
   const saving = useAccess(s => s.saving);
+  const revision = useAccess(s => s.data?.revision);
   const policy = agent.accountPolicies[host.id];
   const [selected, setSelected] = useState("");
   const [review, setReview] = useState<{ account: AccountPolicy; mode: Mode; preview: string; revision: number }>();
@@ -2123,6 +2154,12 @@ function AccountPolicies({ agent, host }: { agent: Agent; host: Host }) {
   const account = policy?.accounts.find(item => item.id === selected)
     ?? policy?.accounts.find(item => item.id === policy.defaultLogin)
     ?? policy?.accounts[0];
+  const choices = (policy?.accounts ?? []).map(item => ({
+    value: item.id, label: item.label && item.label !== item.user ? item.user + " (" + item.label + ")" : item.user,
+  }));
+  const labels = new Map<string, number>();
+  for (const choice of choices) labels.set(choice.label, (labels.get(choice.label) ?? 0) + 1);
+  for (const choice of choices) if (labels.get(choice.label)! > 1) choice.label += " · " + choice.value;
   const hostBlocked = agent.visibility[host.id]?.mode === "deny";
   const title = t("agentAccess.accountPermissionSection");
   const hint = t(agent.unifiedSsh ? "agentAccess.uniformOperationHint" : "agentAccess.accountOverrideHint");
@@ -2131,26 +2168,15 @@ function AccountPolicies({ agent, host }: { agent: Agent; host: Host }) {
       {!account ? <p className="text-sm text-muted-foreground">{t("agentAccess.noAccounts")}</p> : (
         <>
           <div className="grid gap-3">
-            <Select
-              value={account.id}
-              onValueChange={id => { if (id) setSelected(id); }}
-              items={policy.accounts.map(item => ({
-                value: item.id,
-                label: item.label ? [item.label, item.user].join(" · ") : item.user,
-              }))}
-            >
-              <SelectTrigger aria-label={t("agentAccess.accountAccess")} className="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent fitOptions>
-                {policy.accounts.map(item => (
-                  <SelectItem key={item.id} value={item.id}>
-                    {[item.label, item.user].filter(Boolean).join(" · ")}
-                    {policy.defaultLogin === item.id && <Badge variant="secondary">{t("agentAccess.agentDefault")}</Badge>}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            {choices.length === 1 ? <p className="break-all text-sm font-medium">{choices[0].label}</p> : <Select
+              value={account.id} onValueChange={id => { if (id) setSelected(id); }} items={choices}>
+              <SelectTrigger aria-label={t("agentAccess.accountAccess")} className="w-full"><SelectValue /></SelectTrigger>
+              <SelectContent fitOptions>{choices.map(choice => (
+                <SelectItem key={choice.value} value={choice.value}>{choice.label}
+                  {policy.defaultLogin === choice.value && <Badge variant="secondary">{t("agentAccess.agentDefault")}</Badge>}
+                </SelectItem>
+              ))}</SelectContent>
+            </Select>}
             <ItemGroup className={panelClassName}>
               <ModeField
                 name={t("agentAccess.useAccount")}
@@ -2163,6 +2189,15 @@ function AccountPolicies({ agent, host }: { agent: Agent; host: Host }) {
                   else void edit("accountPolicy", { agent: agent.id, host: host.id, login: account.id, mode, preview: agent.permissionPreview }, revision);
                 }}
               />
+              {account.serviceAccess && <Item>
+                <ItemContent><ItemTitle>{t("agentAccess.simpleServices")}</ItemTitle></ItemContent>
+                <ItemActions><Button variant="outline" size="sm" disabled={saving || revision == null}
+                  onClick={() => void edit("revokeServiceAccess", { agent: agent.id, host: host.id, login: account.id }, revision)}>
+                  {t("agentAccess.revoke")}
+                </Button></ItemActions>
+              </Item>}
+              <AccountDelegation key={account.id} agent={agent} host={host} account={account}
+                revision={revision} saving={saving} edit={edit} />
               <Toggle
                 name={t("agentAccess.transitAccount")}
                 description={t("agentAccess.transitAccountHint")}
@@ -2711,7 +2746,7 @@ function SshPolicies({ agent, hosts }: { agent: Agent; hosts: Host[] }) {
   const hasOverrides = Object.keys(agent.hostPresets).length > 0 ||
     Object.values(agent.hosts).some(rules => sshGroups.some(group => group.caps.some(cap => rules[cap]))) ||
     Object.values(agent.accountPolicies).some(policy => policy.accounts.some(account =>
-      Object.keys(account.modes).length || account.fixedCommands.length ||
+      account.managed || account.serviceAccess || Object.keys(account.modes).length || account.fixedCommands.length ||
       Object.values(account.serviceActions).some(actions => Object.keys(actions).length)));
   const effects = hosts.flatMap(host => {
     const directions = new Set<"expanded" | "reduced">();
@@ -2726,25 +2761,34 @@ function SshPolicies({ agent, hosts }: { agent: Agent; hosts: Host[] }) {
     const accounts = agent.accountPolicies[host.id]?.accounts ?? [];
     if (agent.visibility[host.id]?.mode !== "deny") changes(agent.effectiveSsh[host.id] ?? {});
     const accountChanges = accounts.flatMap(account => {
-      if (account.mode === "deny" || account.transit || agent.visibility[host.id]?.mode === "deny") return [];
+      const removed: string[] = [];
+      if (review?.clear && account.managed) removed.push(t("agentAccess.simpleClearManaged"));
+      if (review?.clear && account.serviceAccess) removed.push(t("agentAccess.simpleClearServices"));
+      if (account.mode === "deny" || account.transit || agent.visibility[host.id]?.mode === "deny") {
+        return removed.length ? [{ account, labels: removed }] : [];
+      }
       const differences = new Set<"expanded" | "reduced">();
       const bounded = (mode?: Mode) => mode && modes[mode] > modes[account.mode] ? account.mode : mode;
+      const nextMode = (cap: Capability) => account.managed && !review?.clear
+        ? agent.generalModes[cap] ?? "allow"
+        : bounded(agent.sshDefaults[cap]);
       for (const group of sshGroups) {
         for (const cap of group.caps) {
           const current = account.effectiveModes[cap];
-          const next = bounded(agent.sshDefaults[cap]);
+          const next = nextMode(cap);
           if (current && next && current !== next) differences.add(modes[current] < modes[next] ? "expanded" : "reduced");
         }
       }
       for (const actions of Object.values(account.effectiveServiceActions ?? account.serviceActions)) {
         for (const mode of Object.values(actions)) {
-          const next = bounded(agent.sshDefaults.runservice);
+          const next = nextMode("runservice");
           if (next && next !== mode) differences.add(modes[mode] < modes[next] ? "expanded" : "reduced");
         }
       }
-      const fixedAffected = account.fixedCommands.length && agent.sshDefaults.exec !== "allow";
+      const fixedAffected = account.fixedCommands.length && nextMode("exec") !== "allow";
       if (fixedAffected) differences.add("reduced");
-      return differences.size ? [{ account, directions: [...differences] }] : [];
+      const labels = [...differences].map(value => t("agentAccess." + value)).concat(removed);
+      return labels.length ? [{ account, labels }] : [];
     });
     return directions.size || accountChanges.length ? [{ host, directions: [...directions], accountChanges }] : [];
   });
@@ -2819,7 +2863,7 @@ function SshPolicies({ agent, hosts }: { agent: Agent; hosts: Host[] }) {
                   {effect.host.name} {effect.directions.map(value => t("agentAccess." + value)).join(" · ")}
                   {effect.accountChanges.length > 0 && <ul className="ps-4">
                     {effect.accountChanges.map(entry => (
-                      <li key={entry.account.id}>{entry.account.user} · {entry.directions.map(value => t("agentAccess." + value)).join(" · ")}</li>
+                      <li key={entry.account.id}>{entry.account.user} · {entry.labels.join(" · ")}</li>
                     ))}
                   </ul>}
                 </li>
@@ -2992,7 +3036,8 @@ function HostDirectories({
         ? "directoryAccountRequired"
         : null;
   const editable = blockedReason === null;
-  const workspaces = account?.directories ?? [];
+  const workspaces = agent.supportsManagedAccounts ? account?.directories ?? []
+    : [...new Set([agent.directories, agent.projectRoots, agent.roots, agent.writeRoots].flatMap(group => group?.[host.id] ?? []))];
   const paths = [...workspaces].sort((a, b) => a.localeCompare(b));
   const finished = runs.filter((task) => task.control !== "active" && !task.current && !task.pendingId);
   const target = { agent: agent.id, host: host.id, login: account?.id };
@@ -3035,8 +3080,7 @@ function HostDirectories({
           </ItemActions>
         </Item>
       )}
-      {editable &&
-        paths.map((path) => (
+      {paths.map((path) => (
           <Item key={path}>
             <FolderIcon
               aria-hidden="true"
@@ -3054,7 +3098,9 @@ function HostDirectories({
                 disabled={saving}
                 aria-label={t("agentAccess.revoke") + " · " + path}
                 onClick={() =>
-                  void edit("workspaceDirectoryAs", { ...target, path })
+                  agent.supportsManagedAccounts
+                    ? void edit("workspaceDirectoryAs", { ...target, path })
+                    : void edit("workspaceDirectory", { agent: agent.id, host: host.id, path })
                 }
               >
                 <XIcon />
@@ -3119,7 +3165,7 @@ function HostDirectories({
 
 function PolicyPreset({ agent, scope, host, hosts = [] }: {
   agent: Agent;
-  scope: "software" | "ssh" | "host" | "local";
+  scope: "default" | "software" | "ssh" | "host" | "local";
   host?: Host;
   hosts?: Host[];
 }) {
@@ -3134,7 +3180,7 @@ function PolicyPreset({ agent, scope, host, hosts = [] }: {
     accounts: Record<string, string>;
     futureAccess: Mode;
   }>();
-  const value = scope === "software" ? agent.softwarePreset
+  const value = scope === "default" ? agent.defaultPreset : scope === "software" ? agent.softwarePreset
     : scope === "ssh" ? agent.sshPreset
       : scope === "local" ? agent.localPreset
         : host && agent.hostPresets[host.id];
@@ -3157,6 +3203,7 @@ function PolicyPreset({ agent, scope, host, hosts = [] }: {
       + (scope === "software" ? Object.keys(agent.inventoryModes ?? {}).length + Number(!!agent.createOverride) : 0);
 
   function submit(preset: Preset | null, preview?: string, baseline?: number) {
+    if (scope === "default") return edit("policyPresets", { agent: agent.id, software: preset, ssh: preset, local: preset, preview }, baseline);
     return edit(scope + "Preset", { agent: agent.id, host: host?.id, preset, preview }, baseline);
   }
   return (
@@ -3165,12 +3212,13 @@ function PolicyPreset({ agent, scope, host, hosts = [] }: {
         <Item className="flex-wrap">
           <ItemContent>
             <ItemTitle><Label id={label}>{name}</Label></ItemTitle>
-            {counts > 0 && <small className="text-muted-foreground">{t("agentAccess.exceptions", { count: counts })}</small>}
+            {scope === "default" && <ItemDescription className="line-clamp-none">{t("agentAccess.defaultPresetHint")}</ItemDescription>}
+            {scope !== "default" && counts > 0 && <small className="text-muted-foreground">{t("agentAccess.exceptions", { count: counts })}</small>}
           </ItemContent>
           <ItemActions className="min-w-0">
             <Select
               items={items}
-              value={value ?? "inherit"}
+              value={value ?? (scope === "default" ? null : "inherit")}
               disabled={saving}
               onValueChange={value => {
                 if (!value || revision == null) return;
@@ -3183,11 +3231,16 @@ function PolicyPreset({ agent, scope, host, hosts = [] }: {
               }}
             >
               <SelectTrigger aria-labelledby={label} className={value === "full" ? "max-w-full text-destructive" : "max-w-full"}>
-                <SelectValue />
+                <SelectValue placeholder={t("agentAccess.separatePresets")} />
               </SelectTrigger>
               <SelectContent fitOptions>
                 {items.map(item => (
-                  <SelectItem key={item.value} value={item.value} className={item.value === "full" ? "text-destructive focus:text-destructive" : undefined}>{item.label}</SelectItem>
+                  <SelectItem key={item.value} value={item.value} label={item.label} className={item.value === "full" ? "text-destructive focus:text-destructive" : undefined}>
+                    {scope === "default" ? <span className="grid max-w-64 gap-0.5">
+                      <span>{item.label}</span>
+                      <span className="text-xs text-muted-foreground">{t("agentAccess.presetHelp." + item.value)}</span>
+                    </span> : item.label}
+                  </SelectItem>
                 ))}
               </SelectContent>
             </Select>
@@ -3196,9 +3249,9 @@ function PolicyPreset({ agent, scope, host, hosts = [] }: {
       </ItemGroup>
       {review && (
         <Modal title={t("agentAccess.presets.full")} description={[agent.name, host?.name ?? name].join(" · ")} close={() => setReview(undefined)} initialFocus={cancel}>
-          <p className="text-sm text-destructive">{t(scope === "software" ? "agentAccess.softwareFullRisk"
+          <p className="text-sm text-destructive">{t(scope === "default" ? "agentAccess.defaultFullRisk" : scope === "software" ? "agentAccess.softwareFullRisk"
             : scope === "local" ? "agentAccess.localFullRisk" : "agentAccess.sshFullRisk")}</p>
-          {(scope === "ssh" || scope === "host") && <TrustedScope agent={agent} hosts={host ? [host] : hosts} editable={scope === "ssh"} />}
+          {(scope === "default" || scope === "ssh" || scope === "host") && <TrustedScope agent={agent} hosts={host ? [host] : hosts} editable={scope === "ssh"} />}
           {scope === "ssh" && <TrustedAccounts agent={agent} hosts={hosts}
             selected={review.accounts} select={accounts => setReview({ ...review, accounts })}
             futureAccess={review.futureAccess} setFutureAccess={futureAccess => setReview({ ...review, futureAccess })}
@@ -3394,6 +3447,23 @@ function AgentPolicies({
 }) {
   const { t } = useTranslation("tunnel");
   return (
+    <>
+      <PolicyPreset scope="default" agent={agent} hosts={hosts} />
+      <details className="editor-disclosure" data-advanced-permissions>
+        <summary>{t("agentAccess.simpleAdvanced")}<ChevronDownIcon aria-hidden="true" size={16} /></summary>
+        <div className="p-3">
+          <AdvancedPolicies agent={agent} hosts={hosts} allHosts={allHosts} tasks={tasks} />
+        </div>
+      </details>
+    </>
+  );
+}
+
+function AdvancedPolicies({ agent, hosts, allHosts, tasks }: {
+  agent: Agent; hosts: Host[]; allHosts: Host[]; tasks: ProjectTask[];
+}) {
+  const { t } = useTranslation("tunnel");
+  return (
     <Tabs
       defaultValue="permissions"
       className="min-w-0 gap-4"
@@ -3525,18 +3595,8 @@ export function AgentAccess({
             )}
           </div>
           {hostOnly && hosts[0] ? (
-            <div className="grid gap-4" key={hosts[0].id}>
-              <HostAccess agent={agent} host={hosts[0]} />
-              <HostDirectories
-                agent={agent}
-                host={hosts[0]}
-                hosts={allHosts}
-                runs={data.tasks.filter(
-                  (task) =>
-                    task.owner === agent.id && task.host === hosts[0].id,
-                )}
-              />
-            </div>
+            <HostAccess key={hosts[0].id} agent={agent} host={hosts[0]} hosts={allHosts}
+              runs={data.tasks.filter(task => task.owner === agent.id && task.host === hosts[0].id)} />
           ) : (
             <>
               <AgentPolicies

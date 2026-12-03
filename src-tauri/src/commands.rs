@@ -1,4 +1,5 @@
 //! Preset command model and bounded in-memory execution. Never serialize scripts into run records.
+pub(crate) mod service_owners;
 use crate::{
     model::{timestamp, FailureKind, Runtime},
     tunnel,
@@ -447,6 +448,13 @@ pub(crate) fn prepare_systemd_controls(actions: &mut [Action], unit: &str) {
 }
 
 impl Service {
+    pub(crate) fn owner_host(&self) -> Option<&str> {
+        match self.host_ids.as_slice() {
+            [host] if !host.is_empty() => Some(host.as_str()),
+            _ => None,
+        }
+    }
+
     pub fn prepare_managed_actions(&mut self) {
         let Some(start) = self
             .actions
@@ -480,6 +488,9 @@ impl Service {
         host: &crate::model::Host,
         requested: Option<&str>,
     ) -> Result<crate::model::Host, String> {
+        if self.owner_host() != Some(host.id.as_str()) {
+            return Err("serviceUnbound".into());
+        }
         let login = requested.or_else(|| self.login_by_host.get(&host.id).map(String::as_str));
         match login {
             Some(id) => host.login(Some(id)),
@@ -506,7 +517,7 @@ impl Service {
             (None, Some(host)) => host,
             (None, None) => return Err("serviceTargetRequired".into()),
         };
-        if !self.host_ids.iter().any(|id| id == host_id) {
+        if self.owner_host() != Some(host_id) {
             return Err("serviceUnbound".into());
         }
         let host = snapshot
@@ -521,18 +532,19 @@ impl Service {
         snapshot: &'a crate::model::Snapshot,
         rule_id: Option<&str>,
     ) -> Result<Option<&'a crate::model::Rule>, String> {
+        let owner = self.owner_host().ok_or("serviceUnbound")?;
         if let Some(id) = rule_id {
             return snapshot
                 .rules
                 .iter()
-                .find(|r| r.id == id && self.rule_ids.contains(&r.id))
+                .find(|r| r.id == id && r.host_id == owner && self.rule_ids.contains(&r.id))
                 .map(Some)
                 .ok_or_else(|| "ruleMissing".into());
         }
         let mut bound = snapshot
             .rules
             .iter()
-            .filter(|r| self.rule_ids.contains(&r.id));
+            .filter(|r| r.host_id == owner && self.rule_ids.contains(&r.id));
         if let Some(rule) = bound.next() {
             if bound.next().is_none() {
                 return Ok(Some(rule));
@@ -574,15 +586,8 @@ impl Service {
                 && self.control.health_probe.is_none()
                 && self.port.is_none())
             || self.actions.len() > 32
-            || self.rule_ids.len() > 256
-            || self.host_ids.len() > 500
+            || (!self.host_ids.is_empty() && self.owner_host().is_none())
             || self.port == Some(0)
-            || self
-                .host_ids
-                .iter()
-                .collect::<std::collections::BTreeSet<_>>()
-                .len()
-                != self.host_ids.len()
         {
             return Err("invalidService".into());
         }
@@ -1225,7 +1230,7 @@ mod tests {
         assert!(!record.contains("command\":"));
     }
     #[test]
-    fn service_templates_resolve_only_referencing_forward_targets() {
+    fn service_templates_resolve_only_the_owners_referencing_forward_targets() {
         let mut service:Service=serde_json::from_value(serde_json::json!({"id":"template","name":"Template","executionHostId":"wrong-host","ruleIds":["a","b"],"revision":"v1","noLocalEnvironment":true,"actions":[{"id":"status","kind":"status","label":"Status","command":"status","timeoutSecs":5,"successCodes":[0],"confirm":false}]})).unwrap();
         let snapshot = crate::model::Snapshot {
             rules: vec![
@@ -1247,6 +1252,8 @@ mod tests {
             ],
             ..Default::default()
         };
+        assert!(service.target_rule(&snapshot, Some("a")).is_err());
+        service.host_ids = vec!["host-a".into()];
         assert_eq!(
             service
                 .target_rule(&snapshot, Some("a"))
@@ -1255,15 +1262,11 @@ mod tests {
                 .host_id,
             "host-a"
         );
+        assert!(service.target_rule(&snapshot, Some("b")).is_err());
         assert_eq!(
-            service
-                .target_rule(&snapshot, Some("b"))
-                .unwrap()
-                .unwrap()
-                .host_id,
-            "host-b"
+            service.target_rule(&snapshot, None).unwrap().unwrap().id,
+            "a"
         );
-        assert!(service.target_rule(&snapshot, None).is_err());
         assert!(service.target_rule(&snapshot, Some("other")).is_err());
         service.rule_ids = vec!["a".into()];
         assert_eq!(

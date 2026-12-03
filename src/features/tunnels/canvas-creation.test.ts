@@ -49,13 +49,13 @@ describe("creating forwards on the canvas", () => {
     });
   });
 
-  it("groups explicit and uniquely matched local forwards under their service", () => {
+  it("groups only saved local forward links, even when another forward has the same port", () => {
     const host = { ...emptyHost(), id: "host", address: "server.example" };
     const local = { ...emptyRule(host.id), id: "legacy", targetPort: 13081 };
     const remote = { ...local, id: "remote", kind: "R" as const };
     const external = { ...local, id: "external", targetHost: "upstream.example" };
     expect([...localForwardServiceIds(host, [rules[0], local, remote, external], [service])])
-      .toEqual([["saved", "api"], ["legacy", "api"]]);
+      .toEqual([["saved", "api"]]);
     expect(localForwardServiceIds(host, [local], [service, { ...service, id: "duplicate", ruleIds: [] }]).size)
       .toBe(0);
   });

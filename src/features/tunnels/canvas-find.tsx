@@ -6,7 +6,7 @@ import { SearchPopoverContent } from "@/components/ui/search-popover";
 import { Button } from "@/components/ui/button";
 import { endpoint } from "./rule-model";
 import { addedHosts } from "../hosts/host-collection";
-import { serviceHostIds } from "../commands/service-target";
+import { serviceHostId } from "../commands/service-target";
 import type { Snapshot } from "@/types";
 
 export type CanvasMatch = {
@@ -24,7 +24,8 @@ export function canvasRows(data: SearchData): CanvasMatch[] {
   }
   const hostNames = new Map(data.hosts.map(host => [host.id, host.name]));
   for (const service of data.services ?? []) {
-    for (const hostId of new Set(serviceHostIds(service, data))) {
+    const hostId = serviceHostId(service, data);
+    if (hostId) {
       byHost.get(hostId)?.push({
         hostId,
         serviceId: service.id,

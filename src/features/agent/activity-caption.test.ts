@@ -71,12 +71,12 @@ describe("agent activity descriptions", () => {
     expect(translate(requestAction({
       ...pending,
       kind: "approval",
-      summary: { sharedHosts: [], affected: null, target: null, changes: { service: { name: "Test" } } },
+      summary: { affected: null, target: null, changes: { service: { name: "Test" } } },
     }))).toBe("创建服务配置");
     expect(translate(requestAction({
       ...pending,
       kind: "approval",
-      summary: { sharedHosts: [], affected: null, target: null, changes: { delete: { kind: "forward", id: "forward" } } },
+      summary: { affected: null, target: null, changes: { delete: { kind: "forward", id: "forward" } } },
     }))).toBe("删除转发配置");
     expect(translate(runtimeAction({ cap: "terminalsend", route: [], resource: { name: "", terminalAction: "stage" } })))
       .toBe("预填终端命令");

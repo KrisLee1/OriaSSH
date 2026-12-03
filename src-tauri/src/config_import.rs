@@ -147,6 +147,8 @@ struct PortableRule {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PortableService {
+    #[serde(skip)]
+    review_source_id: Option<String>,
     #[serde(default)]
     login_by_host: BTreeMap<String, String>,
     #[serde(default)]
@@ -163,12 +165,21 @@ struct PortableService {
     icon: Option<crate::model::RuleIcon>,
     id: String,
     name: String,
-    #[serde(default)]
-    execution_host_id: String,
+    #[serde(
+        default,
+        deserialize_with = "legacy_execution_host",
+        skip_serializing_if = "Option::is_none"
+    )]
+    execution_host_id: Option<String>,
     rule_ids: Vec<String>,
     no_local_environment: bool,
     actions: Vec<crate::commands::Action>,
     control: crate::service_control::Control,
+}
+fn legacy_execution_host<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<String>, D::Error> {
+    String::deserialize(input).map(Some)
 }
 impl PortableService {
     fn definition(&self) -> crate::commands::Service {
@@ -181,7 +192,7 @@ impl PortableService {
             icon: self.icon.clone(),
             id: self.id.clone(),
             name: self.name.clone(),
-            execution_host_id: self.execution_host_id.clone(),
+            execution_host_id: self.execution_host_id.clone().unwrap_or_default(),
             host_ids: self.host_ids.clone(),
             rule_ids: self.rule_ids.clone(),
             revision: String::new(),
@@ -244,6 +255,7 @@ struct RulePreview {
     id: String,
     name: String,
     host_id: String,
+    kind: ForwardKind,
     path: String,
     conflict: bool,
     listener_conflict: bool,
@@ -254,6 +266,8 @@ struct RulePreview {
 struct ServicePreview {
     #[serde(flatten)]
     definition: PortableService,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review_source_id: Option<String>,
     endpoint: String,
     conflict: bool,
 }
@@ -289,7 +303,7 @@ pub fn parse(bytes: &[u8]) -> Result<Package, String> {
         return Err(crate::native_message::plain("configTooLarge"));
     }
     // Serde errors may contain untrusted field values. Never return their text to UI/logs.
-    let package: Package = serde_json::from_slice(bytes)
+    let mut package: Package = serde_json::from_slice(bytes)
         .map_err(|_| crate::native_message::plain("configForbiddenFields"))?;
     let value: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|_| crate::native_message::plain("configInvalid"))?;
@@ -451,8 +465,13 @@ pub fn parse(bytes: &[u8]) -> Result<Package, String> {
             || !text(&service.name)
             || service.actions.iter().any(|a| !text(&a.label))
             || !service_ids.insert(&service.id)
-            || (!service.execution_host_id.is_empty() && !ids.contains(&service.execution_host_id))
+            || service
+                .execution_host_id
+                .as_ref()
+                .is_some_and(|host| !host.is_empty() && !ids.contains(host))
             || service.host_ids.iter().any(|host| !ids.contains(host))
+            || service.host_ids.iter().collect::<BTreeSet<_>>().len() != service.host_ids.len()
+            || service.rule_ids.len() > MAX_RULES
             || service.rule_ids.iter().any(|id| !rule_ids.contains(id))
             || service.rule_ids.iter().collect::<BTreeSet<_>>().len() != service.rule_ids.len()
         {
@@ -470,10 +489,6 @@ pub fn parse(bytes: &[u8]) -> Result<Package, String> {
                 return Err(crate::native_message::plain("loginIdentityMissing"));
             }
         }
-        service
-            .definition()
-            .validate()
-            .map_err(|_| "invalidServicePackage")?;
     }
     for rule in package.rules.iter().filter(|r| r.kind != ForwardKind::D) {
         if package
@@ -492,6 +507,7 @@ pub fn parse(bytes: &[u8]) -> Result<Package, String> {
     for h in &hosts {
         crate::model::resolve_jumps(&hosts, h)?;
     }
+    package.split_legacy_services(&hosts)?;
     Ok(package)
 }
 impl PortableHost {
@@ -560,6 +576,94 @@ impl PortableRule {
     }
 }
 impl Package {
+    fn split_legacy_services(&mut self, hosts: &[Host]) -> Result<(), String> {
+        use crate::commands::service_owners::{
+            allocate_split_id, bind_inferred_forwards, legacy_owners,
+        };
+        let Some(services) = self.services.take() else {
+            return Ok(());
+        };
+        let rules: BTreeMap<_, _> = self
+            .rules
+            .iter()
+            .map(|r| (r.id.as_str(), r.host_id.as_str()))
+            .collect();
+        let mut used = services.iter().map(|s| s.id.clone()).collect();
+        let mut cards = Vec::new();
+        let mut infer_links = BTreeSet::new();
+        for mut service in services {
+            // Earlier exporters always wrote executionHostId, even when empty. New bundles use
+            // explicit ruleIds so partial exports cannot turn a standalone listener into an owned one.
+            let legacy = service.execution_host_id.is_some() || service.host_ids.len() > 1;
+            let owners = legacy_owners(
+                &service.host_ids,
+                service.rule_ids.iter().map(|id| rules[id.as_str()]),
+                service.execution_host_id.as_deref().unwrap_or(""),
+            );
+            service.execution_host_id = None;
+            if owners.is_empty() {
+                service
+                    .definition()
+                    .validate()
+                    .map_err(|_| "invalidServicePackage")?;
+                cards.push(service);
+                continue;
+            }
+            let mut links = BTreeMap::<&str, Vec<String>>::new();
+            for id in std::mem::take(&mut service.rule_ids) {
+                links.entry(rules[id.as_str()]).or_default().push(id);
+            }
+            service.host_ids.clear();
+            let mut logins = std::mem::take(&mut service.login_by_host);
+            let mut actions = std::mem::take(&mut service.actions);
+            let mut control = std::mem::take(&mut service.control);
+            for (i, owner) in owners.into_iter().enumerate() {
+                let mut card = service.clone();
+                if i != 0 {
+                    card.id = allocate_split_id(&service.id, &owner, &mut used);
+                    // The preview shows the original commands on demand. Preparing an import
+                    // materializes independent commands and action IDs only for the chosen cards.
+                    card.review_source_id = Some(service.id.clone());
+                } else {
+                    card.actions = std::mem::take(&mut actions);
+                    card.control = std::mem::take(&mut control);
+                }
+                if legacy {
+                    infer_links.insert(card.id.clone());
+                }
+                card.rule_ids = links.remove(owner.as_str()).unwrap_or_default();
+                if let Some(login) = logins.remove(&owner) {
+                    card.login_by_host.insert(owner.clone(), login);
+                }
+                card.host_ids = vec![owner];
+                if card.review_source_id.is_none() {
+                    card.definition()
+                        .validate()
+                        .map_err(|_| "invalidServicePackage")?;
+                }
+                cards.push(card);
+            }
+        }
+        if !infer_links.is_empty() && self.rules.iter().any(|r| r.kind == ForwardKind::L) {
+            let mut definitions: Vec<_> = cards.iter().map(PortableService::definition).collect();
+            let rules: Vec<_> = self
+                .rules
+                .iter()
+                .map(|r| r.to_rule(r.id.clone(), r.host_id.clone()))
+                .collect();
+            // Resolve against all candidates in the package before the user selects a subset.
+            if bind_inferred_forwards(&mut definitions, &rules, hosts) {
+                for (card, definition) in cards.iter_mut().zip(definitions) {
+                    if infer_links.contains(&card.id) {
+                        card.rule_ids = definition.rule_ids;
+                    }
+                }
+            }
+        }
+        self.services = Some(cards);
+        Ok(())
+    }
+
     fn credential_index(&self) -> BTreeMap<&str, &LoginIdentity> {
         self.login_credentials
             .iter()
@@ -582,16 +686,24 @@ impl Package {
                 .flatten()
                 .map(|s| ServicePreview {
                     definition: s.clone(),
+                    review_source_id: s.review_source_id.clone(),
                     endpoint: self
                         .hosts
                         .iter()
-                        .find(|h| h.id == s.execution_host_id)
-                        .map(|h| format!("{}@{}:{}", h.user, h.address, h.port))
+                        .find(|h| s.host_ids.first() == Some(&h.id))
+                        .and_then(|h| {
+                            let host = h.resolved(&credentials);
+                            match s.login_by_host.get(&host.id) {
+                                Some(login) => host.login(Some(login)),
+                                None => host.default_login(),
+                            }
+                            .ok()
+                        })
+                        .map(|host| format!("{}@{}:{}", host.user, host.address, host.port))
                         .unwrap_or_default(),
-                    conflict: snapshot
-                        .services
-                        .iter()
-                        .any(|old| old.id == s.id || old.name == s.name),
+                    conflict: snapshot.services.iter().any(|old| {
+                        old.id == s.id || (old.host_ids == s.host_ids && old.name == s.name)
+                    }),
                 })
                 .collect(),
             hosts: self
@@ -636,6 +748,7 @@ impl Package {
                     id: r.id.clone(),
                     name: r.name.clone(),
                     host_id: r.host_id.clone(),
+                    kind: r.kind,
                     path: format!(
                         "{:?} · {}:{} → {}:{}",
                         r.kind, r.bind_address, r.bind_port, r.target_host, r.target_port
@@ -696,7 +809,9 @@ impl Package {
         {
             return Err("invalidServicePackage".into());
         }
-        if snapshot.services.len() + selected_services.len() > MAX_SERVICES {
+        if !selected_services.is_empty()
+            && snapshot.services.len() + selected_services.len() > MAX_SERVICES
+        {
             return Err("servicePackageLimit".into());
         }
         for (old, existing) in &choices.reuse_hosts {
@@ -908,8 +1023,21 @@ impl Package {
             host.login(rule.login_identity_id.as_deref())?;
             rule.name = unique_name(&rule.name, &mut rule_names);
         }
-        let mut service_names = snapshot.services.iter().map(|s| s.name.clone()).collect();
+        let mut service_names = BTreeMap::<Option<String>, BTreeSet<String>>::new();
+        for previous in &snapshot.services {
+            service_names
+                .entry(previous.host_ids.first().cloned())
+                .or_default()
+                .insert(previous.name.clone());
+        }
         let mut services = Vec::new();
+        let review_sources = self
+            .services
+            .iter()
+            .flatten()
+            .filter(|s| s.review_source_id.is_none())
+            .map(|s| (s.id.as_str(), s))
+            .collect::<BTreeMap<_, _>>();
         for imported in self
             .services
             .iter()
@@ -917,33 +1045,37 @@ impl Package {
             .filter(|s| selected_services.contains(&s.id))
         {
             let mut service = imported.definition();
+            if let Some(id) = &imported.review_source_id {
+                let source = review_sources[id.as_str()];
+                service.actions.clone_from(&source.actions);
+                service.control.clone_from(&source.control);
+            }
             service.id = uuid::Uuid::new_v4().to_string();
             service.revision = uuid::Uuid::new_v4().to_string();
-            service.name = unique_name(&service.name, &mut service_names);
             service.execution_host_id.clear();
             service.login_by_host.clear();
             for (old, login) in &imported.login_by_host {
-                if !imported.host_ids.contains(old) {
-                    return Err("serviceUnbound".into());
-                }
                 let id = mapping.get(old).ok_or("hostMissing")?;
-                if v3 {
-                    let mapped = remap_login(old, Some(login))?;
-                    if service
-                        .login_by_host
-                        .insert(id.clone(), mapped.clone())
-                        .is_some_and(|previous| previous != mapped)
-                    {
-                        return Err(crate::native_message::plain("importLoginMapping"));
-                    }
-                } else if login != &crate::model::primary_login_id(old) {
-                    candidates
+                let mapped = if v3 {
+                    remap_login(old, Some(login))?
+                } else {
+                    let expected = if login == &crate::model::primary_login_id(old) {
+                        crate::model::primary_login_id(id)
+                    } else {
+                        login.clone()
+                    };
+                    let actual = candidates
                         .iter()
                         .find(|h| &h.id == id)
                         .ok_or("hostMissing")?
-                        .login(Some(login))?;
-                    service.login_by_host.insert(id.clone(), login.clone());
-                }
+                        .login(Some(&expected))?
+                        .login_id();
+                    if actual != expected {
+                        return Err(crate::native_message::plain("importLoginMapping"));
+                    }
+                    actual
+                };
+                service.login_by_host.insert(id.clone(), mapped);
             }
             service.rule_ids = imported
                 .rule_ids
@@ -953,16 +1085,12 @@ impl Package {
             service.host_ids = imported
                 .host_ids
                 .iter()
-                .filter_map(|id| mapping.get(id).cloned())
-                .chain(
-                    rules
-                        .iter()
-                        .filter(|r| service.rule_ids.contains(&r.id))
-                        .map(|r| r.host_id.clone()),
-                )
-                .collect::<BTreeSet<_>>()
-                .into_iter()
+                .map(|id| mapping[id].clone())
                 .collect();
+            let names = service_names
+                .entry(service.host_ids.first().cloned())
+                .or_default();
+            service.name = unique_name(&service.name, names);
             if !v3 && service.port.is_none() {
                 let ports: BTreeSet<_> = rules
                     .iter()
@@ -1018,6 +1146,20 @@ impl Package {
             service.validate().map_err(|_| "invalidServicePackage")?;
             services.push(service);
         }
+        let owned: BTreeSet<_> = services
+            .iter()
+            .flat_map(|s| s.rule_ids.iter().map(String::as_str))
+            .collect();
+        let standalone_rules = rules
+            .iter()
+            .filter(|r| r.kind == ForwardKind::L && !owned.contains(r.id.as_str()))
+            .collect::<Vec<_>>();
+        if !standalone_rules.is_empty()
+            && snapshot.services.len() + services.len() + standalone_rules.len() > MAX_SERVICES
+        {
+            return Err("servicePackageLimit".into());
+        }
+        services.extend(standalone_rules.into_iter().map(imported_forward_card));
         Ok(Plan {
             hosts,
             rules,
@@ -1026,6 +1168,35 @@ impl Package {
         })
     }
 }
+
+fn imported_forward_card(rule: &Rule) -> crate::commands::Service {
+    let name = if rule.name.len() > 256 {
+        // Historical rule labels can be longer than a service label.
+        let trimmed = rule.name.trim();
+        &trimmed[..trimmed.floor_char_boundary(256)]
+    } else {
+        &rule.name
+    };
+    crate::commands::Service {
+        id: uuid::Uuid::new_v4().to_string(),
+        revision: uuid::Uuid::new_v4().to_string(),
+        name: name.to_owned(),
+        host_ids: vec![rule.host_id.clone()],
+        rule_ids: vec![rule.id.clone()],
+        port: Some(rule.target_port),
+        direct_protocol: rule.service_protocol.map(Into::into),
+        color: rule.color.clone(),
+        icon: rule.icon.clone(),
+        category: None,
+        login_by_host: BTreeMap::new(),
+        execution_host_id: String::new(),
+        actions: Vec::new(),
+        control: Default::default(),
+        execution_enabled: false,
+        no_local_environment: true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1555,6 +1726,22 @@ mod tests {
         assert_eq!(service.login_by_host.get(&host.id), Some(&login));
         assert_eq!(host.default_login_id.as_ref(), Some(&login));
         assert!(!service.execution_enabled);
+        value["services"][0]["loginByHost"]["host"] = crate::model::primary_login_id("host").into();
+        let primary = parsed(&value)
+            .unwrap()
+            .prepare(
+                &Snapshot::default(),
+                &Choices {
+                    service_ids: vec!["service".into()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let owner = &primary.services[0].host_ids[0];
+        assert_eq!(
+            primary.services[0].login_by_host[owner],
+            crate::model::primary_login_id(owner)
+        );
         value["services"][0]["loginByHost"]["host"] = "missing".into();
         assert!(parsed(&value).is_err());
     }
@@ -1816,10 +2003,13 @@ mod tests {
         assert!(plan.rules.is_empty());
         assert!(plan.services[0].rule_ids.is_empty());
         assert!(plan.services[0].execution_host_id.is_empty());
+        assert_eq!(plan.services[0].host_ids, ["existing"]);
         let snapshot = Snapshot {
             services: plan.services,
-            ..Default::default()
+            ..snapshot
         };
+        let duplicate = package.prepare(&snapshot, &choices).unwrap();
+        assert_eq!(duplicate.services[0].name, "Model (2)");
         let plan = package
             .prepare(
                 &snapshot,
@@ -1829,8 +2019,8 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(plan.services[0].name, "Model (2)");
-        assert!(plan.hosts.is_empty());
+        assert_eq!(plan.services[0].name, "Model");
+        assert_eq!(plan.hosts.len(), 2);
         assert!(package
             .prepare(
                 &snapshot,
@@ -1854,6 +2044,7 @@ mod tests {
                 "password",
                 "executionEnabled",
                 "revision",
+                "reviewSourceId",
                 "runtime",
                 "secret",
             ] {

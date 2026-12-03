@@ -235,6 +235,7 @@
   "windowAppearanceInvalid": "窗口外观设置无效",
   "externalLinkInvalid": "外部链接无效",
   "iconPersist": "无法保存应用图标。请确认应用所在位置可写，然后重试。",
+  "serviceProxyWebOnly": "代理浏览器仅支持打开 HTTP 或 HTTPS 服务。",
   "proxyBrowserDynamic": "请选择正在监听的 D 转发",
   "proxyBrowserMissing": "未找到 {{browser}}，请先安装该浏览器",
   "proxyBrowserFailed": "无法启动代理浏览器，请检查应用数据目录的权限",

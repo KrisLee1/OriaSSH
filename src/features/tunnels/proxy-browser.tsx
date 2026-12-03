@@ -60,7 +60,7 @@ export const ProxyServiceButtons = memo(
     if (rule.kind !== "D") return null;
     const linked = services.filter(
       (s) =>
-        s.ruleIds.includes(rule.id) && (s.hostIds || []).includes(rule.hostId),
+        s.ruleIds.includes(rule.id) && s.hostIds?.length === 1 && s.hostIds[0] === rule.hostId,
     );
     if (!linked.length) return null;
     const icons = (

@@ -75,11 +75,27 @@ describe("forward composition and semantics", () => {
         expect(ports.some(port => port.includes('value="3689"'))).toBe(false);
       } else {
         expect(html).not.toContain(association);
-        expect(html).not.toContain("linked-service");
+        expect(html.includes("linked-service")).toBe(kind === "L");
         expect(ports.some(port => port.includes('value="3689"') && port.includes("readOnly"))).toBe(true);
       }
       expect(html.includes("profile-icon-trigger")).toBe(kind !== "L");
     }
+  });
+  it("requires a single same-host service with a port on new local forwards and preserves legacy standalone edits", () => {
+    const host = { ...emptyHost(), id: "h", name: "Fixture" };
+    const profile = { ...newService(host.id), id: "api", port: 8443, name: "Fixture API" };
+    const draft = { ...emptyRule(host.id), name: "Local" };
+    const editor = (serviceIds: string[], saved?: Rule) => renderToStaticMarkup(<RuleEditor
+      draft={saved ?? draft} savedRule={saved} hosts={[host]} busy={false} reconnect={false}
+      services={[profile, { ...profile, id: "other", hostIds: ["other"] }, { ...profile, id: "no-port", port: null }]}
+      selectedServiceIds={serviceIds} onChange={() => {}} onSave={() => {}} onCancel={() => {}} onAddHost={() => {}}
+    />);
+    const submit = (html: string) => html.match(/<button[^>]*type="submit"[^>]*>/)?.[0];
+    expect(submit(editor([]))).toContain('disabled=""');
+    expect(submit(editor(["other", "no-port"]))).toContain('disabled=""');
+    expect(submit(editor(["api"]))).not.toContain('disabled=""');
+    expect(editor(["api"])).toMatch(/<input[^>]*data-port-field="target"[^>]*readOnly[^>]*value="8443"/);
+    expect(submit(editor([], { ...draft, id: "legacy" }))).not.toContain('disabled=""');
   });
   const text = (key: string) => i18n.t(key, { ns: "tunnel" });
   it("keeps a forward editor when no host exists and provides separate host actions", () => {

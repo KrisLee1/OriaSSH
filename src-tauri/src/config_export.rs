@@ -118,19 +118,15 @@ pub fn package_with_services(
         }
     }
     let mut profiles = Vec::new();
+    let selected_rules = snapshot
+        .rules
+        .iter()
+        .filter(|r| ids.contains(&r.id))
+        .map(|r| (r.id.as_str(), r.host_id.as_str()))
+        .collect();
     for service in services {
         service.validate()?;
-        let links: Vec<_> = service
-            .rule_ids
-            .iter()
-            .filter(|id| ids.contains(id))
-            .collect();
-        let host_ids: Vec<_> = service
-            .host_ids
-            .iter()
-            .filter(|id| hosts.iter().any(|h| h["id"].as_str() == Some(id)))
-            .collect();
-        profiles.push(portable_service(service, host_ids, links));
+        profiles.push(portable_service(service, &selected_rules)?);
     }
     value["version"] = json!(2);
     value["hosts"] = json!(hosts);
@@ -149,12 +145,24 @@ pub fn package_with_services(
 }
 fn portable_service(
     service: &crate::commands::Service,
-    host_ids: Vec<&String>,
-    rule_ids: Vec<&String>,
-) -> Value {
+    selected_rules: &BTreeMap<&str, &str>,
+) -> Result<Value, String> {
+    if service.host_ids.len() > 1 {
+        return Err("invalidServicePackage".into());
+    }
+    let owner = service.host_ids.first().map(String::as_str);
+    let rule_ids: Vec<_> = service
+        .rule_ids
+        .iter()
+        .filter(|id| {
+            selected_rules
+                .get(id.as_str())
+                .is_some_and(|host| Some(*host) == owner)
+        })
+        .collect();
     let mut value = json!({
         "id":service.id,"name":service.name,"category":service.category,"color":service.color,
-        "icon":service.icon,"port":service.port,"executionHostId":"","hostIds":host_ids,
+        "icon":service.icon,"port":service.port,"hostIds":service.host_ids,
         "ruleIds":rule_ids,"noLocalEnvironment":service.no_local_environment,
         "actions":service.actions,"control":service.control,
     });
@@ -162,13 +170,13 @@ fn portable_service(
         value["loginByHost"] = json!(service
             .login_by_host
             .iter()
-            .filter(|(host, _)| host_ids.contains(host))
+            .filter(|(host, _)| Some(host.as_str()) == owner)
             .collect::<BTreeMap<_, _>>());
     }
     if let Some(protocol) = service.direct_protocol {
         value["directProtocol"] = json!(protocol);
     }
-    value
+    Ok(value)
 }
 
 #[derive(Deserialize)]
@@ -332,20 +340,14 @@ pub fn workspace(
             Ok(login)
         })
         .collect::<Result<Vec<_>, String>>()?;
+    let selected_rules = rules
+        .iter()
+        .map(|r| (r.id.as_str(), r.host_id.as_str()))
+        .collect();
     let profiles = services
         .iter()
-        .map(|service| {
-            portable_service(
-                service,
-                service.host_ids.iter().collect(),
-                service
-                    .rule_ids
-                    .iter()
-                    .filter(|id| rule_ids.contains(id.as_str()))
-                    .collect(),
-            )
-        })
-        .collect::<Vec<_>>();
+        .map(|service| portable_service(service, &selected_rules))
+        .collect::<Result<Vec<_>, _>>()?;
     let value = json!({
         "format":"oria-ssh","version":3,"hosts":projected,
         "rules":rules.into_iter().map(portable_rule).collect::<Vec<_>>(),

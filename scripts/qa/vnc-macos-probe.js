@@ -50,7 +50,14 @@ async function main(cfg) {
     });
   }
   const id = "v5-forward";
+  const saved = await ipc("save_service_profile", { service: {
+    id: "", revision: "", name: "V5 desktop", category: "desktop",
+    hostIds: ["shell"], ruleIds: [], port: cfg.forward, directProtocol: "vnc",
+    noLocalEnvironment: true, actions: [],
+  } });
+  const owner = saved.services.find(service => service.name === "V5 desktop");
   await ipc("save_rule", {
+    serviceLinks: [{ id: owner.id, revision: owner.revision, selected: true }],
     rule: {
       id,
       name: "V5",

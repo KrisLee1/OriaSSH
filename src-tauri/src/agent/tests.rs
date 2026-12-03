@@ -766,6 +766,7 @@ fn open_service_uses_the_live_forward_and_rejects_a_replaced_listener() {
         mode: Some(Mode::Allow),
     });
     let open = || Command::OpenService {
+        vnc: false,
         service: Some(service.clone()),
         forward: None,
         browser: None,
@@ -823,6 +824,7 @@ fn open_service_uses_the_live_forward_and_rejects_a_replaced_listener() {
         &f.state,
         "alpha",
         Command::OpenService {
+            vnc: false,
             service: None,
             forward: Some(rule.id.clone()),
             browser: None,
@@ -865,6 +867,7 @@ fn proxy_browser_uses_a_live_dynamic_listener_and_an_explicit_service_binding() 
         mode: Some(Mode::Allow),
     });
     let open = |service: Option<String>, browser| Command::OpenService {
+        vnc: false,
         service,
         forward: Some(rule.id.clone()),
         browser,
@@ -1236,7 +1239,7 @@ fn failed_persist_unknown_fields_and_bad_final_item_leave_no_partial_configurati
 }
 
 #[test]
-fn shared_service_edits_require_all_owners_and_bulk_visibility_commits_atomically() {
+fn service_edits_require_its_own_host_and_bulk_visibility_commits_atomically() {
     let f = Fixture::new();
     f.setup();
     f.edit(Edit::Create {
@@ -1248,18 +1251,10 @@ fn shared_service_edits_require_all_owners_and_bulk_visibility_commits_atomicall
     let first = a["hostId"].as_str().unwrap();
     let second = b["hostId"].as_str().unwrap();
     let service = a["serviceId"].as_str().unwrap();
-    {
-        let mut c = f.state.config.lock().unwrap();
-        c.services
-            .iter_mut()
-            .find(|s| s.id == service)
-            .unwrap()
-            .host_ids
-            .push(second.into());
-    }
     f.grant(first);
-    let draft = json!({"hostId":first,"service":{"id":service,"name":"Shared","port":8888}});
-    assert_eq!(f.preview(draft.clone()).unwrap_err(), "denied");
+    let draft = json!({"hostId":first,"service":{"id":service,"name":"First card","port":8888}});
+    let wrong_host = json!({"hostId":second,"service":{"id":service,"name":"Wrong host"}});
+    assert!(f.preview(wrong_host.clone()).is_err());
     let rev = f.state.config.lock().unwrap().agent_access.revision;
     assert!(edit_policy(
         &f.state,
@@ -1286,6 +1281,7 @@ fn shared_service_edits_require_all_owners_and_bulk_visibility_commits_atomicall
         1
     );
     f.grant(second);
+    assert!(f.preview(wrong_host).is_err());
     let id = f.preview(draft).unwrap();
     f.apply(&id).unwrap();
     assert_eq!(
@@ -1296,7 +1292,7 @@ fn shared_service_edits_require_all_owners_and_bulk_visibility_commits_atomicall
             .find(|s| s.id == service)
             .unwrap()
             .name,
-        "Shared"
+        "First card"
     );
 }
 
@@ -1310,7 +1306,10 @@ fn runtime_approval_binds_owner_capability_rule_endpoints_and_identity() {
     let snapshot = f.state.snapshot();
     let host = &snapshot.hosts[0].id;
     let id = &snapshot.rules[0].id;
-    let start = || Command::ForwardStart { id: id.clone() };
+    let start = || Command::ForwardStart {
+        id: id.clone(),
+        login: None,
+    };
     f.grant(host);
     assert!(run(&f.state, "alpha", start()).is_err());
     f.edit(Edit::Cap {
@@ -1408,6 +1407,7 @@ fn approved_service_revision_and_jump_route_are_rechecked_before_use() {
         mode: Mode::Ask,
     });
     let start = || Command::ServiceRun {
+        login: None,
         id: service.clone(),
         host: host.clone(),
         action: "status".into(),
@@ -1925,6 +1925,95 @@ fn workspace_directory_preapproves_projects_only_on_the_bound_route() {
 }
 
 #[test]
+fn default_approval_changes_all_scopes_in_one_reviewed_edit() {
+    let f = Fixture::new();
+    super::run(
+        &f.state,
+        "alpha",
+        Command::Access {
+            name: "Alpha".into(),
+        },
+    )
+    .unwrap();
+    let capabilities = || {
+        run(
+            &f.state,
+            "alpha",
+            Command::Capabilities {
+                host: None,
+                login: None,
+            },
+        )
+        .unwrap()
+    };
+    let change = |preset, preview| Edit::PolicyPresets {
+        agent: "alpha".into(),
+        software: Some(preset),
+        ssh: Some(preset),
+        local: Some(preset),
+        preview,
+        trust_accounts: BTreeMap::new(),
+        future_access: None,
+    };
+    assert_eq!(capabilities()["defaultPreset"], "highRisk");
+    f.state
+        .config
+        .lock()
+        .unwrap()
+        .agent_access
+        .agents
+        .get_mut("alpha")
+        .unwrap()
+        .local_modes
+        .insert(Capability::Exec, Mode::Deny);
+    f.edit(change(Preset::ReadOnly, None));
+    let before = view(&f.state);
+    let actor = &before["agents"][0];
+    for key in [
+        "defaultPreset",
+        "sshPreset",
+        "softwarePreset",
+        "localPreset",
+    ] {
+        assert_eq!(actor[key], "readOnly");
+    }
+    let revision = before["revision"].as_u64().unwrap();
+    assert_eq!(
+        edit_policy(
+            &f.state,
+            revision,
+            change(Preset::Full, Some("outdated".into()))
+        )
+        .unwrap_err(),
+        "stale_policy"
+    );
+    assert_eq!(before["agents"], view(&f.state)["agents"]);
+    assert_eq!(capabilities()["defaultPreset"], "readOnly");
+    f.edit(change(
+        Preset::Full,
+        Some(actor["permissionPreview"].as_str().unwrap().into()),
+    ));
+    assert_eq!(capabilities()["defaultPreset"], "full");
+    let after = view(&f.state);
+    assert_eq!(after["agents"][0]["localModes"]["exec"], "deny");
+    assert_eq!(
+        after["agents"][0]["accountPolicies"],
+        actor["accountPolicies"]
+    );
+    f.edit(Edit::LocalPreset {
+        agent: "alpha".into(),
+        preset: Some(Preset::Prompt),
+        preview: None,
+    });
+    assert!(view(&f.state)["agents"][0]["defaultPreset"].is_null());
+    let mixed = capabilities();
+    assert!(mixed["defaultPreset"].is_null());
+    assert_eq!(mixed["softwarePreset"], "full");
+    assert_eq!(mixed["sshPreset"], "full");
+    assert_eq!(mixed["local"]["preset"], "prompt");
+}
+
+#[test]
 fn restricting_either_managed_preset_requires_admitting_new_identities() {
     for (software, ssh) in [(Some(Preset::Prompt), None), (None, Some(Preset::ReadOnly))] {
         let f = Fixture::new();
@@ -1943,6 +2032,7 @@ fn restricting_either_managed_preset_requires_admitting_new_identities() {
             agent: "alpha".into(),
             software,
             ssh,
+            local: None,
             preview: None,
             trust_accounts: BTreeMap::new(),
             future_access: None,
@@ -2471,7 +2561,8 @@ fn canvas_moves_bind_to_visible_host_and_recheck_automatic_grants() {
 }
 
 #[test]
-fn service_commands_require_each_owner_and_preserve_other_actions_and_execution_policy() {
+fn service_commands_require_the_owning_hosts_permission_and_preserve_other_actions_and_execution_policy(
+) {
     let f = Fixture::new();
     f.setup();
     f.edit(Edit::Create {
@@ -2487,16 +2578,6 @@ fn service_commands_require_each_owner_and_preserve_other_actions_and_execution_
     let sid = created["serviceId"].as_str().unwrap();
     f.grant(host);
     f.grant(&other);
-    f.state
-        .config
-        .lock()
-        .unwrap()
-        .services
-        .iter_mut()
-        .find(|s| s.id == sid)
-        .unwrap()
-        .host_ids
-        .push(other.clone());
     let action = |id| json!({"id":id,"label":id,"kind":"custom","command":"uname -s","confirm":true,"timeoutSecs":10,"successCodes":[0]});
     let change = |fields: Value| {
         let mut fields = fields;
@@ -2518,9 +2599,9 @@ fn service_commands_require_each_owner_and_preserve_other_actions_and_execution_
             mode: Mode::Allow,
         })
     };
-    allow(host);
-    assert_eq!(f.preview(both.clone()).unwrap_err(), "denied");
     allow(&other);
+    assert_eq!(f.preview(both.clone()).unwrap_err(), "denied");
+    allow(host);
     f.apply(&f.preview(both).unwrap()).unwrap();
     let mut modified = action("os");
     modified["command"] = json!("uname -r");
@@ -3029,7 +3110,10 @@ fn full_access_requires_current_confirmation_and_only_reuses_reviewed_listeners(
     let second = run(&f.state, "alpha", open()).unwrap();
     assert_eq!(first["status"], "starting");
     assert_ne!(first["operationId"], second["operationId"]);
-    let start = || Command::ForwardStart { id: rule.into() };
+    let start = || Command::ForwardStart {
+        id: rule.into(),
+        login: None,
+    };
     assert_eq!(
         run(&f.state, "alpha", start()).unwrap()["status"],
         "starting"
@@ -3129,7 +3213,10 @@ fn ssh_policy_modes_replace_individual_rules_only_after_current_confirmation() {
         run(&f.state, "alpha", list()).unwrap()["items"][0]["id"],
         host
     );
-    let start = || Command::ForwardStart { id: rule.into() };
+    let start = || Command::ForwardStart {
+        id: rule.into(),
+        login: None,
+    };
     assert_eq!(
         run(&f.state, "alpha", start()).unwrap()["status"],
         "starting"
@@ -3371,7 +3458,10 @@ fn approval_modes_gate_forwarding_and_persist_the_host_setting() {
         ids: BTreeSet::from([host.clone()]),
         mode: Some(Mode::Allow),
     });
-    let call = || Command::ForwardStart { id: rule.clone() };
+    let call = || Command::ForwardStart {
+        id: rule.clone(),
+        login: None,
+    };
     let once = run(&f.state, "alpha", call()).unwrap();
     decide(
         &f.state,
@@ -3453,7 +3543,10 @@ fn preset_automatic_forwarding_rechecks_the_effective_jump_route() {
         ids: BTreeSet::from([host]),
         mode: Some(Mode::Allow),
     });
-    let start = || Command::ForwardStart { id: rule.clone() };
+    let start = || Command::ForwardStart {
+        id: rule.clone(),
+        login: None,
+    };
     let ready = run(&f.state, "alpha", start()).unwrap();
     assert_eq!(ready["status"], "starting");
     f.state.config.lock().unwrap().hosts[1].port += 1;
@@ -3629,8 +3722,12 @@ fn check_loopback_flow(preset: Preset) {
         ids: [host.id.clone()].into(),
         mode: Some(Mode::Ask),
     });
-    let start = |id: &str| Command::ForwardStart { id: id.into() };
+    let start = |id: &str| Command::ForwardStart {
+        id: id.into(),
+        login: None,
+    };
     let open = || Command::OpenService {
+        vnc: false,
         service: None,
         forward: Some(rule.id.clone()),
         browser: None,
@@ -3809,7 +3906,10 @@ fn first_forward_start_resumes_the_same_operation_after_scope_approval() {
             let cfg = f.state.config.lock().unwrap();
             (cfg.rules[0].id.clone(), cfg.hosts[0].id.clone())
         };
-        let start = || Command::ForwardStart { id: rule.clone() };
+        let start = || Command::ForwardStart {
+            id: rule.clone(),
+            login: None,
+        };
         let request = run(&f.state, "alpha", start()).unwrap();
         assert_eq!(request["status"], "waiting_for_approval");
         let id = request["operationId"].as_str().unwrap();
@@ -4068,6 +4168,7 @@ fn direct_database_launch_uses_saved_protocol_and_host_approval() {
         .unwrap();
     f.apply(&plan).unwrap();
     let command = || Command::ServiceOpenDirect {
+        login: None,
         id: service.into(),
         host: host.into(),
     };
@@ -4977,20 +5078,6 @@ fn dynamic_forward_service_links_are_independent_of_ports_and_scoped() {
             .unwrap_err(),
         "dynamic_forward_required"
     );
-    let other_host = other["hostId"].as_str().unwrap();
-    f.state
-        .config
-        .lock()
-        .unwrap()
-        .services
-        .iter_mut()
-        .find(|s| s.id == second)
-        .unwrap()
-        .host_ids
-        .push(other_host.into());
-    assert_eq!(f.preview(select(json!([first]))).unwrap_err(), "denied");
-    assert_eq!(linked(), 2);
-    f.grant(other_host);
     run(select(json!([first])));
     assert_eq!(linked(), 1);
     run(select(json!([])));
@@ -5015,7 +5102,7 @@ fn dynamic_forward_service_links_are_independent_of_ports_and_scoped() {
 }
 
 #[test]
-fn service_deletion_cascades_only_matching_local_rules_and_checks_shared_permissions() {
+fn service_deletion_cascades_only_owned_local_rules_and_checks_the_host() {
     let f = Fixture::new();
     f.setup();
     f.edit(Edit::Create {
@@ -5026,8 +5113,15 @@ fn service_deletion_cascades_only_matching_local_rules_and_checks_shared_permiss
     let host = seed["hostId"].as_str().unwrap();
     let service = seed["serviceId"].as_str().unwrap();
     f.grant(host);
+    let mut additional = json!({"hostId":host,"forward":group()["forward"]});
+    assert_eq!(
+        f.preview(additional.clone()).unwrap_err(),
+        "forward_service_required"
+    );
+    additional["forward"]["serviceId"] = json!(service);
+    let additional_id =
+        f.apply(&f.preview(additional).unwrap()).unwrap()["result"]["forwardId"].clone();
     let other = f.apply(&f.preview(group()).unwrap()).unwrap()["result"].clone();
-    let other_host = other["hostId"].as_str().unwrap();
     let other_id = other["serviceId"].as_str().unwrap();
     {
         let mut cfg = f.state.config.lock().unwrap();
@@ -5045,13 +5139,9 @@ fn service_deletion_cascades_only_matching_local_rules_and_checks_shared_permiss
                 ..local.clone()
             });
         }
-        cfg.services
-            .iter_mut()
-            .find(|s| s.id == other_id)
-            .unwrap()
+        cfg.services[0]
             .rule_ids
-            .push(local.id.clone());
-        cfg.services[0].rule_ids.push("remote".into());
+            .extend(["remote".into(), "auto".into()]);
         f.state
             .runtime_rules
             .lock()
@@ -5059,13 +5149,14 @@ fn service_deletion_cascades_only_matching_local_rules_and_checks_shared_permiss
             .insert(local.id.clone(), local);
     }
     let draft = json!({"hostId":host,"delete":{"kind":"service","id":service}});
-    assert_eq!(f.preview(draft.clone()).unwrap_err(), "denied");
-    f.grant(other_host);
+    assert!(f
+        .preview(json!({"hostId":host,"delete":{"kind":"service","id":other_id}}))
+        .is_err());
     let plan = f.preview(draft.clone()).unwrap();
     f.apply(&plan).unwrap();
     let summary = &view(&f.state)["pending"][0]["summary"]["affected"];
-    assert_eq!(summary["forwards"].as_array().unwrap().len(), 2);
-    assert_eq!(summary["unlinkedServices"][0]["id"], other_id);
+    assert_eq!(summary["forwards"].as_array().unwrap().len(), 3);
+    assert_eq!(summary["unlinkedServices"], json!([]));
     {
         let mut cfg = f.state.config.lock().unwrap();
         cfg.rules
@@ -5089,7 +5180,9 @@ fn service_deletion_cascades_only_matching_local_rules_and_checks_shared_permiss
         vec![other["forwardId"].as_str().unwrap().to_string()]
     );
     assert!(snap.rules.iter().all(|r| r.id != seed["forwardId"]));
-    for id in ["auto", "unrelated", "remote", "dynamic"] {
+    assert!(snap.rules.iter().all(|r| r.id != additional_id));
+    assert!(snap.rules.iter().all(|r| r.id != "auto"));
+    for id in ["unrelated", "remote", "dynamic"] {
         assert!(snap.rules.iter().any(|r| r.id == id));
     }
 }
@@ -5307,6 +5400,7 @@ fn action_confirmation_and_disclosure_follow_the_current_host_grant() {
     quiet["confirm"] = json!(true);
     assert!(f.preview(edit_action(quiet)).is_ok());
     let start = || Command::ServiceRun {
+        login: None,
         id: service.clone(),
         host: host.id.clone(),
         action: "check".into(),

@@ -13,48 +13,32 @@ export function serviceLoginId(
 }
 // UI selection keys distinguish explicit host execution from a saved forward.
 export const hostServiceTarget = (hostId: string) => `host:${hostId}`;
-export const serviceHostIds = (
-  service: RemoteService,
+export function serviceHostId(
+  service: Pick<RemoteService, "hostIds" | "ruleIds">,
   data: Pick<Snapshot, "rules">,
-) =>
-  service.hostIds ?? [
-    ...new Set(serviceRules(service, data).map((r) => r.hostId)),
-  ];
-export const serviceRules = (
-  service: RemoteService,
-  data: Pick<Snapshot, "rules">,
-) => data.rules.filter((r) => service.ruleIds.includes(r.id));
-// Never choose the first of several targets implicitly: a service can be reused on different hosts.
+) {
+  if (service.hostIds) return service.hostIds.length === 1 ? service.hostIds[0] : undefined;
+  // Older snapshots can identify the owner solely through saved forward links.
+  const owners = new Set(data.rules.filter(rule => service.ruleIds.includes(rule.id)).map(rule => rule.hostId));
+  return owners.size === 1 ? owners.values().next().value : undefined;
+}
+
+export function serviceRules(service: RemoteService, data: Pick<Snapshot, "rules">) {
+  const owner = serviceHostId(service, data);
+  return data.rules.filter(rule => rule.hostId === owner && service.ruleIds.includes(rule.id));
+}
+
 export function serviceTarget(
   service: RemoteService,
   data: Pick<Snapshot, "rules">,
   ruleId?: string,
 ) {
-  if (ruleId?.startsWith("host:")) {
-    const hostId = ruleId.slice(5);
-    return serviceHostIds(service, data).includes(hostId)
-      ? { id: ruleId, hostId }
-      : undefined;
-  }
-  const rules = serviceRules(service, data);
-  if (!ruleId && service.hostIds !== undefined) {
-    return service.hostIds.length === 1
-      ? {
-          id: hostServiceTarget(service.hostIds[0]),
-          hostId: service.hostIds[0],
-        }
-      : undefined;
-  }
-  return ruleId
-    ? rules.find((r) => r.id === ruleId)
-    : rules.length === 1
-      ? rules[0]
-      : serviceHostIds(service, data).length === 1
-        ? {
-            id: hostServiceTarget(serviceHostIds(service, data)[0]),
-            hostId: serviceHostIds(service, data)[0],
-          }
-        : undefined;
+  const hostId = serviceHostId(service, data);
+  if (!hostId) return undefined;
+  const hostTarget = hostServiceTarget(hostId);
+  if (!ruleId || ruleId === hostTarget) return { id: hostTarget, hostId };
+  if (ruleId.startsWith("host:") || !service.ruleIds.includes(ruleId)) return undefined;
+  return data.rules.find(rule => rule.id === ruleId && rule.hostId === hostId);
 }
 
 export function failedCommandRetryTarget(
@@ -88,6 +72,7 @@ export function serviceCommandOutput(
   service: RemoteService,
   hostId: string,
 ) {
+  if (service.hostIds && (service.hostIds.length !== 1 || service.hostIds[0] !== hostId)) return undefined;
   const local = runs.filter((run) =>
     run.serviceId === service.id &&
     run.serviceRevision === service.revision &&
@@ -105,6 +90,7 @@ export function serviceRuntimeState(
   observations: ServiceObservation[],
   terminalRunning: boolean,
 ) {
+  if (service.hostIds && (service.hostIds.length !== 1 || service.hostIds[0] !== hostId)) return "unknown";
   if (terminalRunning || runs.some((run) =>
     run.hostId === hostId && run.serviceId === service.id &&
     run.serviceRevision === service.revision && run.finishedAt === null &&

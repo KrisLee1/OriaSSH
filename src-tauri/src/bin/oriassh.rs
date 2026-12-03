@@ -13,12 +13,14 @@ use std::{
 
 use oria_ssh_lib::agent_cli_commands::{command_prefix, TOPICS};
 const GLOBALS: &str = "--agent NAME (ORIASSH_AGENT_NAME), --profile NAME (ORIASSH_AGENT_PROFILE), --no-wait (return the initial receipt), --json, --help/-h, --version/-V. ORIASSH_AGENT_KEY_DIR selects the identity key directory.";
-const QUICKSTART: &str = "Agents: identify yourself on every call, e.g. oriassh --agent Codex host list. Use the same name on later calls. You may keep the default avatar or design your own SVG (oriassh help icon). For arranging cards and connections, discover their IDs with canvas list, independently of SSH access. For a new service, first check service template list and inspect a matching template with service template show ID. When creating hosts, services or forwards, choose an icon and color suited to their purpose in the draft (oriassh help config). OriaSSH fills omitted appearance fields on creation. Preserve existing styles on unrelated edits. For interactive prompts that need the user, call terminal request-input SESSION and wait in the same conversation. Use capabilities for software, local and SSH policies, or capabilities HOST --login LOGIN_ID for one SSH account. Use local instead of a host ID for approved local file, terminal and command operations. --profile NAME is optional for an existing pairing. First access may need approval in OriaSSH. Keep the CLI process running while the user reviews the desktop notification. It waits through approval, credentials and host trust, then returns the result in the same call. If your tool yields a session handle, keep reading that session. For asynchronous use, put --no-wait before the command and track its receipt. Results are JSON. Exit codes: 0 success, 2 pending, 1 failed.";
+const QUICKSTART: &str = "Agents: identify yourself on every call, e.g. oriassh --agent Codex config list to find saved host, service and forward IDs. Use the same name on later calls. To open a service, find its card on the requested host (oriassh help service open). You may keep the default avatar or design your own SVG (oriassh help icon). For arranging cards and connections, discover their IDs with canvas list, independently of SSH access. For a new service, first check service template list and inspect a matching template with service template show ID. When creating hosts, services or forwards, choose an icon and color suited to their purpose in the draft (oriassh help config). OriaSSH fills omitted appearance fields on creation. Preserve existing styles on unrelated edits. For interactive prompts that need the user, call terminal request-input SESSION and wait in the same conversation. Use capabilities for software, local and SSH policies, or capabilities HOST --login LOGIN_ID for one SSH account. Use local instead of a host ID for approved local file, terminal and command operations. --profile NAME is optional for an existing pairing. First access may need approval in OriaSSH. Keep the CLI process running while the user reviews the desktop notification. It waits through approval, credentials and host trust, then returns the result in the same call. If your tool yields a session handle, keep reading that session. For asynchronous use, put --no-wait before the command and track its receipt. Results are JSON. Exit codes: 0 success, 2 pending, 1 failed.";
+const SERVICE_OPEN_GUIDE: &str = "Find the requested host in config list, then the service card added to that host. Cards with the same name on other hosts have their own IDs. When the card has one eligible loopback L forward, use service open ID --start-forward. It reuses the listener or starts the forward and opens the client in one operation. When this card has several routes, match its startForwardIds to forwards[].id and add --via FORWARD_ID for the intended route. Add --login LOGIN_ID for a specific account. With no default the sole eligible account is selected automatically. When a review offers several accounts, select one on the same desktop card. Keep waiting on the original request.
+Use --host HOST to open the saved direct endpoint, or --via FORWARD_ID on its own for an existing listener. A linked SOCKS5 web service takes --via FORWARD_ID --browser edge|chrome|firefox. VNC opens in OriaSSH, websites in the browser, and databases in the registered protocol client. A completed receipt confirms the client was opened. The client handles connection and authentication. Server startup is a separate service action.";
 const DELETE_GUIDE: &str = r#"To delete a workspace definition, choose exactly one draft:
 {"hostId":"HOST","delete":{"kind":"forward","id":"FORWARD"}}
 {"hostId":"HOST","delete":{"kind":"service","id":"SERVICE"}}
 {"hostId":"HOST","delete":{"kind":"host","id":"HOST"}}
-Use oriassh config preview --file draft.json (or --file - for stdin), review the affected resources, then oriassh config apply --plan PLAN_ID. Deleting configuration follows the effective deletion and resource permissions. Allowing high-risk deletion requires confirmation in desktop settings. Deleting a service also stops and deletes its associated local (L) forwards. The preview lists deleted forwards and other services losing links. Unrelated rules and R/D forwards remain. Deleting a forward stops its listener, including one left by a previously deleted service. An active service action or terminal can return resource_in_use. Remote service processes keep running. For remote project files, see oriassh help task delete."#;
+Use oriassh config preview --file draft.json (or --file - for stdin), review the affected resources, then oriassh config apply --plan PLAN_ID. Deleting configuration follows the effective deletion and resource permissions. Allowing high-risk deletion requires confirmation in desktop settings. Deleting a service also stops and deletes the local (L) forwards it owns. A legacy L forward shared by two cards stays with the surviving card until the last owner is deleted. The preview lists the affected forwards. Unrelated rules and R/D forwards remain. Deleting a forward stops its listener, including one left by a previously deleted service. An active service action or terminal can return resource_in_use. Remote service processes keep running. For remote project files, see oriassh help task delete."#;
 
 const TEMPLATE_GUIDE: &str = "List and inspect built-in desktop recipes offline. Example: oriassh service template show dsh. To create a service, run oriassh service template draft dsh --host HOST_ID --port 13081 > draft.json, then oriassh config preview --file draft.json and oriassh config apply --plan PLAN_ID. This redirection also works in Windows PowerShell 5.1. To import into an existing service, add --service SERVICE_ID instead of --port. Preview the previous and replacement actions and checks, then apply the plan. The existing port, forward links and execution permission are preserved. Draft emits the input JSON directly. Managed templates accept --resource UNIT. For a structured launcher outside the remote SSH PATH, pass --executable /absolute/path/to/program. Native foreground starts stream output in command mode with timeout 0. Review and enable the new service on its desktop card. To track a long-running start, use --no-wait service run SERVICE_ID --host HOST_ID --action start and operation status OPERATION_ID.";
 
@@ -203,7 +205,7 @@ fn help(args: &[String], as_json: bool) -> ExitCode {
     let example = match args.first().map(String::as_str) {
         Some("config") => Some(r##"Example draft for a new host, service and local forward:
 {"host":{"name":"Development","address":"dev.example.com","user":"dev","port":22},"service":{"name":"Web","port":8080},"forward":{"name":"Preview","kind":"L","bindAddress":"127.0.0.1","bindPort":0,"targetHost":"127.0.0.1","targetPort":8080}}
-Use config list for IDs of editable local definitions, independently of SSH access. For an existing host, use its hostId at the top level. Pass the draft to config preview, inspect the result, then pass its planId to config apply. Newly saved forwards are stopped.
+Use config list for IDs of editable local definitions, independently of SSH access. For an existing host, use its hostId at the top level. Pass the draft to config preview, inspect the result, then pass its planId to config apply. Newly saved forwards are stopped. For a new local (L) forward, supply forward.serviceId for an existing service on this host or create the service in the same draft.
 Set a service card's connection protocol with {"hostId":"HOST","service":{"id":"SERVICE","directProtocol":"https"}}. The supported values are http, https, vnc, postgresql, mysql, mongodb, redis and rediss. Use null to restore automatic selection.
 Set a fixed L/R forward's Open Service button with {"hostId":"HOST","forward":{"id":"FORWARD","serviceProtocol":"http"}}. Use http, https or vnc to match the actual service, or null to clear the selection. Changing only the protocol needs no reconnect. D (SOCKS5) uses a proxy browser.
 A dynamic (D) forward can serve multiple services on its SSH host, each using its own port. Include forward.serviceId in a D route draft to add a link. To replace only the links of an existing D forward, preview {"hostId":"HOST","forward":{"id":"FORWARD","serviceIds":["SERVICE_A","SERVICE_B"]}}. An empty serviceIds array clears the links.
@@ -218,18 +220,19 @@ Examples of appearance-only edits:
 {"hostId":"HOST","forward":{"id":"FORWARD","appearance":{"icon":{"kind":"builtin","value":"network"},"color":"#58b9c8"}}}
 For a new service, use oriassh help service template to start from a built-in recipe. To add or update one service action by ID: {"hostId":"HOST","service":{"id":"SERVICE","commands":[{"id":"status","kind":"status","label":"Status","command":"uname -s","timeoutSecs":15,"successCodes":[0],"confirm":true}]}}. Other actions are preserved. Use service.removeCommands with selected IDs to remove them. Saving does not execute commands or change execution permission."##),
         Some("service") if args.get(1).is_some_and(|s| s == "template") => Some(TEMPLATE_GUIDE),
-        Some("service") => Some("Use service template list, show and draft to create a service from a desktop template. service list includes port, directProtocol, forwardIds, executionEnabled, action IDs and available checks. To show a direct launch button on the service card, save a port and use service.directProtocol if the protocol cannot be inferred. If the Open Service button is missing on a forward, use forward status FORWARD_ID and check openServiceButton; set forward.serviceProtocol as needed. See oriassh help config for draft examples. If service_disabled is returned, open the service card and choose Review and enable. Use --action '$status' or --action '$health' for configured probes (quote the dollar sign in your shell). An action marked for confirmation requires desktop approval each time under the standard presets. Fully managed SSH skips the action's confirmation unless the effective permission requires approval. For deletion see oriassh help delete."),
-        Some("forward") => Some(r#"Use forward status ID for the current phase, actual listener address/port, configured serviceProtocol and openServiceButton (visible, enabled, reason and hint). With no protocol selected on an L/R forward the button is hidden. Preview {"hostId":"HOST","forward":{"id":"FORWARD","serviceProtocol":"http"}} with config preview --file -, then use config apply --plan PLAN_ID. Choose the actual protocol (http, https or vnc), or null to clear it. The button is enabled when the configured forward is listening with current connection settings and has a reachable entrance. D uses forward open-browser. Use forward list to find visible rule IDs or config list to find saved configurations. A status query for a known rule can request its host scope. For a known configured loopback rule, forward start can request the SSH host scope and resume under the same operationId. forward stop stops a forward started by your identity. For dynamic forwarding links see serviceIds in oriassh help config. For deletion see oriassh help delete."#),
+        Some("service") if args.get(1).is_some_and(|s| s == "open") => Some(SERVICE_OPEN_GUIDE),
+        Some("service") => Some("Use config list to find the requested host, then select its service card. See oriassh help service open for its client and SSH route. Use --login LOGIN_ID with service run and service connect. A pinned service account runs its actions. For service connect, --login selects the forwarding account and also runs actions when no service account is pinned. Use service template list, show and draft to create a service from a desktop template. service list includes port, directProtocol, the effective direct protocol in openProtocolByHost, forwardIds, executionEnabled, action IDs and available checks. To show a direct launch button on the service card, save a port and use service.directProtocol if the protocol cannot be inferred. If the Open Service button is missing on a forward, use forward status FORWARD_ID and check openServiceButton; set forward.serviceProtocol as needed. See oriassh help config for draft examples. If service_disabled is returned, open the service card and choose Review and enable. Use --action '$status' or --action '$health' for configured probes (quote the dollar sign in your shell). An action marked for confirmation requires desktop approval each time under the standard presets. Fully managed SSH skips the action's confirmation unless the effective permission requires approval. For deletion see oriassh help delete."),
+        Some("forward") => Some(r#"Use forward status ID for the current phase, actual listener address/port, configured serviceProtocol and openServiceButton (visible, enabled, reason and hint). With no protocol selected on an L/R forward the button is hidden. Preview {"hostId":"HOST","forward":{"id":"FORWARD","serviceProtocol":"http"}} with config preview --file -, then use config apply --plan PLAN_ID. Choose the actual protocol (http, https or vnc), or null to clear it. The button is enabled when the configured forward is listening with current connection settings and has a reachable entrance. For VNC, use the service card when available. For a known VNC forward, start it if stopped and use forward open ID --vnc to open OriaSSH’s built-in viewer, including when the rule has no saved protocol. D uses forward open-browser. Use forward list to find visible rule IDs or config list to find saved configurations. A status query for a known rule can request its host scope. Use forward start ID --login LOGIN_ID to choose an account from host logins HOST. For a known configured loopback rule, forward start can request the SSH host scope and resume under the same operationId. forward stop stops a forward started by your identity. For dynamic forwarding links see serviceIds in oriassh help config. For deletion see oriassh help delete."#),
         Some("operation") => Some("operation list returns your operation IDs and statuses. status reads once. wait polls for up to 60 seconds by default. --timeout SECONDS returns the latest pending state with waitTimedOut and exit 2; the operation continues. --raw writes completed file bytes to stdout. Authentication, trust and transfer conflicts require desktop input."),
-        Some("host") => Some("host add ALIAS saves a workspace record. host logins HOST lists this Agent’s available SSH identities and its default account. host test HOST --login LOGIN_ID tests an allowed identity. Without --login, SSH commands use this Agent’s default. Manage the allowed accounts and Agent default in OriaSSH Settings > Agent access. host use-login HOST LOGIN_ID changes the saved host login for legacy Agent policies only. For current policies, choose the Agent default in Settings > Agent access > SSH operations, or pass --login LOGIN_ID to an individual command that supports it. Host discovery and saving records do not connect. For names, appearances or deletion see oriassh help config or oriassh help delete."),
+        Some("host") => Some("host add ALIAS saves a workspace record. When host list shows accountSelectionRequired, use capabilities HOST --login LOGIN_ID for account-specific permissions. host logins HOST lists allowed SSH identities. currentLoginId is the effective choice when --login is omitted. defaultLoginId identifies a configured default. host test HOST --login LOGIN_ID tests an allowed identity. Without --login, SSH commands use this Agent’s default, or the only eligible target account if no default is set. Manage the allowed accounts and Agent default in OriaSSH Settings > Agent access. host use-login HOST LOGIN_ID changes the saved host login for legacy Agent policies only. For current policies, choose the Agent default in Settings > Agent access > Advanced > SSH operations, or pass --login LOGIN_ID to an individual command that supports it. Host discovery and saving records do not connect. For names, appearances or deletion see oriassh help config or oriassh help delete."),
         Some("icon") => Some(r##"Draw a static SVG up to 32 KiB using the SVG namespace, a viewBox, paths/shapes and optional local gradients. Example: <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#3178c6"/></svg>. Submit with oriassh --agent Codex icon set --file - (stdin) or --file avatar.svg."##),
         Some("canvas") => Some("Use canvas list for card and forward IDs even when SSH host access is disabled. View canvas controls layout queries. Moving cards and ports uses the layout permissions. A port belongs to the forward’s host. OFFSET is a fraction from 0 to 1 along the chosen edge, measured from the left or top. Reset restores automatic placement. Coordinates are canvas units at the card's top left. X increases rightwards, Y downwards. The origin is independent of zoom and pan. Move accepts finite coordinates between -1000000 and 1000000. Use operation wait ID for pending changes."),
         Some("transfer") => Some("Use absolute paths. A transfer requests missing SSH host scope in the current operation. Between-host transfers require download permission on the source account and upload permission on the destination account, with directory access at both endpoints. Uploads and downloads share one list of authorized local folders and also require the corresponding remote directory scope. The destination must be an existing directory. OriaSSH preserves the source name and recursively copies directories. Use transfer pause or transfer resume with your active operation ID. Track it with operation status/wait or cancel with operation cancel. Resolve conflicts in the desktop transfer queue."),
         Some("theme") => Some("Start offline: oriassh theme template > theme.json. Use oriassh theme tokens or theme tokens color.primary for purpose, type, constraints and an example. Edit modes.light and modes.dark, then run oriassh theme create --name NAME --file theme.json. Use theme list for IDs and theme show ID to read result.theme. Apply a theme with theme use ID. Use theme edit ID --file theme.json [--name NAME] or theme delete ID for a custom theme."),
         Some("file") => Some("Use file commands to inspect and edit authorized directories. Use local instead of an SSH host ID to work on this computer. file delete local PATH [PATH ...] deletes approved local files or empty directories. file write accepts up to 256 KiB, and file read returns up to 32 KiB with nextOffset. After an SSH version conflict, get the current version from the file_exists receipt of a write without --overwrite. Reread and reconcile the file before passing that version to --overwrite. If the file is absent, the write without --overwrite creates it. The retry requires approval under the standard SSH presets. Fully managed SSH applies the effective write permission. file mkdir creates one directory under an authorized write root. file rename accepts a new name in the same parent directory, reviews the exact change and will not replace an existing item. For file deletion in an authorized project, see oriassh help task delete. For transfers, see oriassh help transfer."),
-        Some("exec") => Some("Run oriassh --agent Codex exec HOST_ID -- uname -s to query a Unix-like kernel. Add --login LOGIN_ID before -- to select a permitted account, or omit it to use the Agent default. Use capabilities HOST --login LOGIN_ID to inspect the effective permissions. Use exec local [--cwd DIRECTORY] -- PROGRAM [ARG ...] to execute on this computer. The direct command rules cover built-in diagnostics, fixed program and argument combinations, and arbitrary commands. Built-in diagnostics include uname (optionally -s, -r, -m, -a), id (optionally -u or -un), whoami, and cat /etc/os-release. Use service run ID --host HOST --action ACTION for configured service actions. The SSH exec channel returns stdout, stderr and exit status without opening a terminal pane. If approval or credentials are needed, keep the CLI session running."),
-        Some("terminal") => Some("terminal sessions lists available local and SSH panes with sessionId, tab and pane positions. terminal attach SESSION requests access to an existing pane, without opening another connection. terminal open HOST [--login LOGIN_ID] opens a shared terminal or reuses one already handed to you on the selected account. Use terminal open local to open a terminal on this computer. terminal history searches completed commands in the active tab. Add --session ID to target any listed pane, --list to omit output, --record BLOCK to get one command, or --after CURSOR for another page. terminal read SESSION reads live output and supports --after CURSOR. terminal send SESSION --stdin stages one command for the user; add --execute before --stdin to run it yourself. terminal execute SESSION submits the current draft. terminal key SESSION KEY requires execution permission. Use terminal request-input SESSION when a prompt needs the user; wait for it to complete or run terminal status SESSION to check the input owner. Add --finish key for single-key menus. Never request secrets in chat. If the user stops sharing, attach again only when the task needs access. For one-shot commands use exec."),
-        Some("capabilities") => Some("Use the same --agent or --profile as the operation. Run capabilities for this Agent’s software, local and default SSH policies. software.configInventory and software.canvasInventory report the rules for config list and canvas list. Run capabilities local to inspect this computer’s policy, including local.fixedCommands. Run capabilities HOST for an allowed host and its Agent default, or capabilities HOST --login LOGIN_ID to inspect a permitted account’s effective rules. target.fixedCommands lists exact argument vectors with their modes, and target.serviceActions lists service and action IDs with their effective modes. Use host list and host logins HOST for IDs. Manage policy in OriaSSH Settings > Agent access."),
+        Some("exec") => Some("Run oriassh --agent Codex exec HOST_ID -- uname -s to query a Unix-like kernel. Add --login LOGIN_ID before -- to select a permitted account, or omit it to use the Agent default or the sole eligible account. Use capabilities HOST --login LOGIN_ID to inspect the effective permissions. Use exec local [--cwd DIRECTORY] -- PROGRAM [ARG ...] to execute on this computer. The direct command rules cover built-in diagnostics, fixed program and argument combinations, and arbitrary commands. Built-in diagnostics include uname (optionally -s, -r, -m, -a), id (optionally -u or -un), whoami, and cat /etc/os-release. Use service run ID --host HOST --action ACTION for configured service actions. The SSH exec channel returns stdout, stderr and exit status without opening a terminal pane. If approval or credentials are needed, keep the CLI session running."),
+        Some("terminal") => Some("Use terminal last HOST [--login LOGIN_ID] for the latest completed command on the selected account in the active tab. terminal sessions lists available local and SSH panes with sessionId, SSH loginId, tab and pane positions. terminal attach SESSION requests access to an existing pane, without opening another connection. terminal open HOST [--login LOGIN_ID] opens a shared terminal or reuses one already handed to you on the selected account. Use terminal open local to open a terminal on this computer. terminal history searches completed commands in the active tab. Add --session ID to target any listed pane, --list to omit output, --record BLOCK to get one command, or --after CURSOR for another page. terminal read SESSION reads live output and supports --after CURSOR. terminal send SESSION --stdin stages one command for the user; add --execute before --stdin to run it yourself. terminal execute SESSION submits the current draft. terminal key SESSION KEY requires execution permission. Use terminal request-input SESSION when a prompt needs the user; wait for it to complete or run terminal status SESSION to check the input owner. Add --finish key for single-key menus. Never request secrets in chat. If the user stops sharing, attach again only when the task needs access. For one-shot commands use exec."),
+        Some("capabilities") => Some("Use the same --agent or --profile as the operation. Run capabilities for this Agent’s software, local and default SSH policies. defaultPreset reports the common approval preset, or null for separate or legacy policies. software.configInventory and software.canvasInventory report the rules for config list and canvas list. Run capabilities local to inspect this computer’s policy, including local.fixedCommands. Run capabilities HOST for the default or sole eligible account, or capabilities HOST --login LOGIN_ID to inspect a permitted account’s effective rules. target.fixedCommands lists exact argument vectors with their modes, and target.serviceActions lists service and action IDs with their effective modes. Use host list and host logins HOST for IDs. Manage policy in OriaSSH Settings > Agent access."),
         Some("pair") => Some("For explicit pairing, use oriassh --profile dev pair --name Builder and compare the short code in OriaSSH. Reuse --profile dev for later calls. Named agents can also start directly with --agent NAME."),
         Some("task") => Some("Example: oriassh task open HOST /srv/app. An added directory opens directly. Otherwise ask the user to allow the directory in OriaSSH. The command waits and returns result.taskId for task read, write or run. For background work use --no-wait before the command, then operation wait OPERATION_ID or task wait TASK_ID ID. Project sessions have no default expiry. Use --minutes (1 to 480) only for a time-limited session. Run any program with task exec TASK -- PROGRAM [ARG ...] in the project directory under the SSH account’s command permissions. build and test require read access. Both waits accept --timeout SECONDS (default 60). A timeout returns exit 2 and leaves the action running. Builds and tests use the tool detected from the project, with an optional --tool on task run. File deletion follows the SSH file deletion setting within authorized directories. A changed deletion manifest requires confirmation. A conflicting overwrite also requires confirmation unless Fully managed SSH applies."),
         _ => None,
@@ -267,7 +270,11 @@ For a new service, use oriassh help service template to start from a built-in re
         if let Some(example) = example {
             println!("\n{example}");
         }
-        println!("\n{GLOBALS}\n\n{QUICKSTART}\nUse oriassh help COMMAND or oriassh COMMAND --help for syntax.");
+        println!("\n{GLOBALS}");
+        if args.is_empty() {
+            println!("\n{QUICKSTART}");
+        }
+        println!("Use oriassh help COMMAND or oriassh COMMAND --help for syntax.");
     }
     ExitCode::SUCCESS
 }
@@ -427,11 +434,32 @@ fn task(args: &[&str]) -> Result<Value, String> {
     Ok(json!({"op":"task","id":id,"request":request}))
 }
 fn command(args: &[String]) -> Result<Value, String> {
-    let a: Vec<_> = args.iter().map(String::as_str).collect();
+    let mut a: Vec<_> = args.iter().map(String::as_str).collect();
+    if matches!(a.as_slice(), ["service", "open" | "run" | "connect", _, ..]) {
+        // Put the account option last for the shared login parser. Skip each other
+        // option's value so an action whose name is "--login" stays intact.
+        let mut index = 3;
+        while let Some(&flag) = a.get(index) {
+            if flag == "--login" && index + 1 < a.len() {
+                a[index..].rotate_left(2);
+                break;
+            }
+            index += if flag == "--start-forward" { 1 } else { 2 };
+        }
+    }
     if let [base @ .., "--login", login] = a.as_slice() {
         if matches!(
             base,
-            ["file", "list" | "read" | "write" | "mkdir" | "rename", ..]
+            ["service", "run", ..]
+                | ["service", "connect", ..]
+                | ["service", "open", _, "--host", _]
+                | ["service", "open", _, "--start-forward"]
+                | ["service", "open", _, "--via", _, "--start-forward"]
+                | ["service", "open", _, "--start-forward", "--via", _]
+                | ["exec", _, "--service", _, "--action", _]
+                | ["terminal", "last", _]
+                | ["forward", "start", _]
+                | ["file", "list" | "read" | "write" | "mkdir" | "rename", ..]
                 | ["task", "open", ..]
                 | ["transfer", "upload" | "download", ..]
         ) {
@@ -443,6 +471,10 @@ fn command(args: &[String]) -> Result<Value, String> {
                 return Err("invalid_arguments".into());
             }
             let op = match request["op"].as_str() {
+                Some(
+                    op @ ("servicerun" | "serviceconnect" | "serviceopenforward"
+                    | "serviceopendirect" | "terminallast" | "forwardstart"),
+                ) => op,
                 Some("file") => "fileas",
                 Some("write") => "writeas",
                 Some("filemutation") => "filemutationas",
@@ -701,9 +733,15 @@ fn command_body(args: &[&str]) -> Result<Value, String> {
         ["forward", "status", id] => json!({"op":"forwardstatus","id":id}),
         ["forward", "start", id] => json!({"op":"forwardstart","id":id}),
         ["forward", "stop", id] => json!({"op":"forwardstop","id":id}),
+        ["forward", "open", id, "--vnc"] => json!({"op":"openservice","forward":id,"vnc":true}),
         ["forward", "open", id] => json!({"op":"openservice","forward":id}),
         ["forward", "open-browser", id, "--browser", browser] => {
             json!({"op":"openservice","forward":id,"browser":browser})
+        }
+        ["service", "open", id, "--start-forward"] => json!({"op":"serviceopenforward","id":id}),
+        ["service", "open", id, "--via", forward, "--start-forward"]
+        | ["service", "open", id, "--start-forward", "--via", forward] => {
+            json!({"op":"serviceopenforward","id":id,"forward":forward})
         }
         ["service", "open", id] => json!({"op":"openservice","service":id}),
         ["service", "open", id, "--host", host] => {
@@ -909,24 +947,103 @@ async fn follow(profile: &str, body: &Value, mut receipt: Value) -> std::io::Res
 
 fn permission_hint(body: &Value, receipt: &Value) -> Option<&'static str> {
     let op = body["op"].as_str()?;
+    let code = receipt["code"]
+        .as_str()
+        .or_else(|| receipt["result"]["code"].as_str());
     let local = body["host"] == "local" || matches!(op, "localexec" | "localdelete");
-    if receipt["code"] == "directory_required" && local {
+    if code == Some("forward_service_required") {
+        return Some("A new local (L) forward belongs to a service on this host. Supply forward.serviceId in the config draft, or create the service and its forward in the same draft.");
+    }
+    if receipt["status"] == "denied" {
+        return Some("The request was declined in OriaSSH. Report that decision to the user.");
+    }
+    if matches!(
+        code,
+        Some("account_not_allowed" | "transit_account_not_allowed")
+    ) {
+        return Some("In OriaSSH Settings > Agent access, check the permitted SSH accounts for the target host and any jump hosts.");
+    }
+    if code == Some("desktop_settings_required") {
+        return Some("Use --login LOGIN_ID for a single operation, or choose the Agent's default account in Settings > Agent access > Advanced > SSH operations.");
+    }
+    if code == Some("invalid_arguments")
+        && (op == "serviceopenforward"
+            || (op == "openservice" && body["vnc"] == true)
+            || (body["login"].is_string()
+                && matches!(
+                    op,
+                    "servicerun"
+                        | "serviceconnect"
+                        | "serviceopendirect"
+                        | "terminallast"
+                        | "forwardstart"
+                )))
+    {
+        return Some("The desktop rejected an option supported by this CLI. An older OriaSSH desktop may lack this feature. Check that the running desktop and registered CLI come from the same updated build.");
+    }
+    if code == Some("directory_required") && local {
         return Some("In OriaSSH Settings > Agent access > Authorized project folders, authorize the local path for this Agent.");
     }
-    if receipt["code"] != "denied" {
+    if code == Some("managed_route_changed") {
+        return Some("The SSH route for this fully managed account changed. Review the account in Settings > Agent access and confirm the new route before using it.");
+    }
+    if code == Some("service_account_mismatch") {
+        return Some("This service has a fixed SSH account. Check loginByHost in service list and confirm the intended account before proceeding.");
+    }
+    if code == Some("account_selection_required") {
+        return Some(match op {
+            "forwardstart" => "Use host logins HOST to list accounts, then forward start ID --login LOGIN_ID.",
+            "serviceopenforward" => "Use host logins HOST to identify the requested account. Add --login LOGIN_ID to the same service open command, keeping --start-forward and the selected --via route.",
+            "serviceopendirect" => "Use host logins HOST to identify the requested account, then service open ID --host HOST --login LOGIN_ID.",
+            "relay" | "relayas" => "Use host logins HOST on each endpoint, then transfer between with --source-login LOGIN_ID and --target-login LOGIN_ID.",
+            _ => "Use host logins HOST to list accounts. Pass --login LOGIN_ID on commands that support it, or choose this Agent's default account in Settings > Agent access > Advanced > SSH operations.",
+        });
+    }
+    if code != Some("denied") {
         return None;
     }
     match op {
-        "exec" | "localexec" if local => Some("Use capabilities local to check this Agent's command rules in OriaSSH Settings > Agent access > This computer."),
+        "exec" | "localexec" if local => Some("Use capabilities local to check this Agent's command rules in OriaSSH Settings > Agent access > Advanced > This computer."),
         "exec" | "execas" => Some("Check the host, SSH account and direct command rules with capabilities HOST [--login LOGIN_ID]. To change the policy, use Settings > Agent access."),
-        "terminalopen" if local => Some("Use capabilities local to check permission to open a terminal in OriaSSH Settings > Agent access > This computer."),
-        "terminalopen" | "terminalopenas" => Some("Check this account's terminal permissions in OriaSSH Settings > Agent access > SSH operations."),
+        "terminalopen" if local => Some("Use capabilities local to check permission to open a terminal in OriaSSH Settings > Agent access > Advanced > This computer."),
+        "terminalopen" | "terminalopenas" => Some("Check this account's terminal permissions in OriaSSH Settings > Agent access > Advanced > SSH operations."),
         "terminalattach" | "terminalsend" | "terminalexecutedraft" | "terminalread" | "terminalhistory" | "terminalclose" | "terminalrequestinput" => Some("Check the terminal's permissions for this Agent in OriaSSH Settings > Agent access. For a local pane, select This computer. For an SSH pane, check SSH operations for the pane's account. Run terminal sessions to find available panes."),
         "hostlogins" => Some("Check the workspace host ID and this Agent's SSH host access."),
         "hostuselogin" => Some("Check the workspace host ID, SSH host access and Host configuration permission in Agent access."),
-        "openservice" => Some("Check the service's forwardIds in service list, select the intended route with --via, and run forward status FORWARD_ID. Check SSH host access and the Open Service or Open Proxy Browser permission."),
-        "localdelete" | "file" | "write" | "filemutation" if local => Some("Use capabilities local to check this Agent's file permissions in OriaSSH Settings > Agent access > This computer. Check the target path under Authorized project folders."),
+        "openservice" | "serviceopenforward" | "serviceopendirect" | "forwardstart" => Some("The requested resource or permission is unavailable to this Agent. To review, check the saved IDs in config list and the host and account rules in Settings > Agent access."),
+        "localdelete" | "file" | "write" | "filemutation" if local => Some("Use capabilities local to check this Agent's file permissions in OriaSSH Settings > Agent access > Advanced > This computer. Check the target path under Authorized project folders."),
         "file" | "fileas" | "write" | "writeas" | "filemutation" | "filemutationas" => Some("Check SSH operations and Authorized project folders for the host and account in OriaSSH Settings > Agent access."),
+        _ => None,
+    }
+}
+
+fn service_hint(body: &Value, reply: &Value) -> Option<&'static str> {
+    if !matches!(
+        body["op"].as_str(),
+        Some("openservice" | "serviceopenforward" | "serviceopendirect" | "forwardstatus")
+    ) {
+        return None;
+    }
+    let code = reply["code"]
+        .as_str()
+        .or_else(|| reply["result"]["code"].as_str());
+    match code {
+        Some("service_protocol_required") if matches!(body["op"].as_str(), Some("serviceopenforward" | "serviceopendirect")) || body["service"].is_string() => Some("Check openProtocolByHost in service list. Set service.directProtocol in the service settings to choose how to open this endpoint."),
+        Some("service_protocol_required") => Some("Check forward status FORWARD_ID and set forward.serviceProtocol for a known HTTP, HTTPS or VNC endpoint. For a known VNC forward, forward open FORWARD_ID --vnc opens OriaSSH’s built-in viewer."),
+        Some("open_service_failed") => Some("Review the service protocol in OriaSSH. Web services need a browser and database or cache URLs need a registered client for that protocol."),
+        Some("service_forward_required") => Some("Check startForwardIds for the selected host's service card in config list. Use --host HOST_ID when the saved direct endpoint is intended."),
+        Some("forward_account_mismatch") => Some("The listening forward uses another SSH account. Select a matching forward or verify the active account before opening it."),
+        Some("vnc_protocol_mismatch") => Some("The selected forward or service uses a different protocol. Check service list and forward list for the intended VNC endpoint."),
+        Some("forward_not_listening") if body["service"].is_string() && body["browser"].is_null() => Some("For a saved loopback L forward, add --start-forward to the same service open command. Check startForwardIds in config list and retain the selected --via route."),
+        Some("forward_not_listening") => Some("Run forward status FORWARD_ID and check openServiceButton. Start the forward and wait for it to listen."),
+        Some("scope_changed") => Some("The saved connection or SSH route changed. Verify the service, host, account and route in OriaSSH. For a forwarded service, check forward status FORWARD_ID."),
+        Some("remote_loopback") => Some("This R forward listens on the SSH server's loopback and cannot be opened from this computer."),
+        Some("proxy_web_only") => Some("A proxy browser opens HTTP or HTTPS services. Use service open ID --host HOST or a matching fixed forward for VNC and database clients."),
+        Some("proxy_browser_required") if body["service"].is_string() => Some("For a linked web service, keep the service and --via route and add --browser edge|chrome|firefox to service open."),
+        Some("proxy_browser_required") => Some("D forwards use forward open-browser FORWARD_ID --browser edge|chrome|firefox."),
+        Some("dynamic_forward_required") => Some("A proxy browser requires a SOCKS5 (D) forward. Check the intended host and forward kind in config list."),
+        Some("ambiguous_forward") if body["op"] == "serviceopenforward" => Some("The selected service card has several eligible forwards. In config list, match this card's startForwardIds to forwards[].id. Use service open ID --start-forward --via FORWARD_ID for the intended route and keep any --login selection."),
+        Some("ambiguous_forward") => Some("Check forwardIds on the selected card in service list. Add --via FORWARD_ID for the intended listener to the same command, keeping any selected --browser."),
         _ => None,
     }
 }
@@ -960,29 +1077,8 @@ async fn request(
     if auto_wait {
         reply = follow(profile, body, reply).await?;
     }
-    if let Some(hint) = permission_hint(body, &reply) {
-        reply["hint"] = json!(hint);
-    }
-    if matches!(
-        reply["code"].as_str(),
-        Some("account_not_allowed" | "transit_account_not_allowed")
-    ) {
-        reply["hint"] = json!("In OriaSSH Settings > Agent access, check the permitted SSH accounts for the target host and any jump hosts.");
-    }
-    if reply["code"] == "desktop_settings_required" {
-        reply["hint"] = json!("Choose the permitted SSH accounts and the Agent default in OriaSSH Settings > Agent access > SSH operations. To select an account for one operation, pass --login LOGIN_ID to a command that supports it.");
-    }
-    if body["op"] == "openservice" || body["op"] == "forwardstatus" {
-        let hint = match reply["code"].as_str() {
-            Some("service_protocol_required") => Some("Use forward status FORWARD_ID to see why the button is hidden. Set the actual L/R protocol with forward.serviceProtocol in config preview and config apply. See oriassh help forward."),
-            Some("forward_not_listening") => Some("Run forward status FORWARD_ID and check openServiceButton. Start the forward and wait for it to listen."),
-            Some("scope_changed") => Some("The saved connection or SSH route changed. Verify the current host and reconnect the forward before opening it."),
-            Some("remote_loopback") => Some("This R forward listens on the SSH server's loopback and cannot be opened from this computer."),
-            Some("proxy_browser_required") => Some("D forwards use forward open-browser FORWARD_ID --browser edge|chrome|firefox."),
-            Some("ambiguous_forward") => Some("Run service list to find forwardIds. Choose the intended route with service open SERVICE_ID --via FORWARD_ID."),
-            _ => None,
-        };
-        if let Some(hint) = hint {
+    if reply["hint"].is_null() {
+        if let Some(hint) = permission_hint(body, &reply).or_else(|| service_hint(body, &reply)) {
             reply["hint"] = json!(hint);
         }
     }
@@ -1289,7 +1385,11 @@ async fn main() -> ExitCode {
             Err(e) => Err(e),
         }
         .unwrap_or_else(|code| match code.as_str() {
-            "invalid_arguments" => json!({"status":"error","code":code,"hint":"Run oriassh help COMMAND for usage."}),
+            "invalid_arguments" => {
+                let topic = command_prefix(&args).join(" ");
+                let usage = format!("oriassh help {topic}");
+                json!({"status":"error","code":code,"hint":format!("Run {} for usage.", usage.trim_end())})
+            }
             "desktop_unavailable" => json!({"status":"error","code":code,"hint":"Open OriaSSH and check local CLI access under Settings."}),
             "desktop_access_denied" => json!({"status":"error","code":code,"hint":"The current process cannot access OriaSSH's local IPC endpoint."}),
             _ => json!({"status":"error","code":code}),
@@ -1473,6 +1573,181 @@ mod tests {
         assert!(permission_hint(&remote_read, &denied)
             .unwrap()
             .contains("SSH operations"));
+    }
+
+    #[test]
+    fn service_open_hints_keep_the_route_and_account_and_distinguish_version_errors() {
+        let start = parse(&["service", "open", "s", "--start-forward", "--login", "a"]).unwrap();
+        let direct = parse(&["service", "open", "s", "--host", "h"]).unwrap();
+        let proxy = parse(&["service", "open", "s", "--browser", "firefox"]).unwrap();
+        let ambiguous = json!({"result":{"code":"ambiguous_forward"}});
+        let hint = service_hint(&start, &ambiguous).unwrap();
+        for field in [
+            "startForwardIds",
+            "forwards[].id",
+            "--start-forward",
+            "--via",
+            "--login",
+        ] {
+            assert!(hint.contains(field));
+        }
+        assert!(service_hint(&proxy, &ambiguous)
+            .unwrap()
+            .contains("--browser"));
+        let listener = parse(&["service", "open", "s", "--via", "f"]).unwrap();
+        let stopped = service_hint(&listener, &json!({"code":"forward_not_listening"})).unwrap();
+        assert!(stopped.contains("--start-forward") && stopped.contains("--via"));
+        let socks = service_hint(&listener, &json!({"code":"proxy_browser_required"})).unwrap();
+        assert!(socks.contains("service open") && socks.contains("--browser"));
+        let selection = json!({"code":"account_selection_required"});
+        assert!(permission_hint(&direct, &selection)
+            .unwrap()
+            .contains("--host HOST --login"));
+        assert!(permission_hint(&start, &selection)
+            .unwrap()
+            .contains("--start-forward"));
+        let invalid = json!({"code":"invalid_arguments"});
+        let vnc = parse(&["forward", "open", "f", "--vnc"]).unwrap();
+        for body in [&start, &vnc] {
+            assert!(permission_hint(body, &invalid)
+                .unwrap()
+                .contains("older OriaSSH"));
+            let denied = permission_hint(body, &json!({"code":"denied"})).unwrap();
+            assert!(!denied.contains("--host") && !denied.contains("older OriaSSH"));
+        }
+        assert!(permission_hint(&direct, &invalid).is_none());
+    }
+
+    #[test]
+    fn service_open_can_request_a_saved_forward_without_starting_the_service() {
+        for args in [
+            vec![
+                "service",
+                "open",
+                "s",
+                "--via",
+                "f",
+                "--start-forward",
+                "--login",
+                "acct",
+            ],
+            vec![
+                "service",
+                "open",
+                "s",
+                "--login",
+                "acct",
+                "--via",
+                "f",
+                "--start-forward",
+            ],
+            vec![
+                "service",
+                "open",
+                "s",
+                "--via",
+                "f",
+                "--login",
+                "acct",
+                "--start-forward",
+            ],
+            vec![
+                "service",
+                "open",
+                "s",
+                "--start-forward",
+                "--via",
+                "f",
+                "--login",
+                "acct",
+            ],
+        ] {
+            assert_eq!(
+                parse(&args).unwrap(),
+                json!({"op":"serviceopenforward","id":"s","forward":"f","login":"acct"})
+            );
+        }
+        assert_eq!(
+            parse(&["service", "open", "s", "--start-forward"]).unwrap(),
+            json!({"op":"serviceopenforward","id":"s"})
+        );
+        assert!(parse(&[
+            "service",
+            "open",
+            "s",
+            "--start-forward",
+            "--browser",
+            "chrome"
+        ])
+        .is_err());
+        assert!(parse(&["service", "open", "s", "--host", "h", "--start-forward"]).is_err());
+        assert!(parse(&[
+            "service",
+            "open",
+            "s",
+            "--login",
+            "a",
+            "--start-forward",
+            "--login",
+            "b"
+        ])
+        .is_err());
+    }
+
+    #[test]
+    fn forward_open_accepts_an_explicit_vnc_viewer() {
+        assert_eq!(
+            parse(&["forward", "open", "f", "--vnc"]).unwrap(),
+            json!({"op":"openservice","forward":"f","vnc":true})
+        );
+        assert!(parse(&["forward", "open", "f", "--vnc", "--browser", "edge"]).is_err());
+        assert!(parse(&["service", "open", "s", "--via", "f", "--vnc"]).is_err());
+    }
+
+    #[test]
+    fn forward_start_accepts_one_optional_login() {
+        assert_eq!(
+            parse(&["forward", "start", "vnc"]).unwrap(),
+            json!({"op":"forwardstart","id":"vnc"})
+        );
+        let selected = parse(&["forward", "start", "vnc", "--login", "operator"]).unwrap();
+        assert_eq!(
+            selected,
+            json!({"op":"forwardstart","id":"vnc","login":"operator"})
+        );
+        assert!(parse(&["forward", "start", "vnc", "--login"]).is_err());
+        assert!(parse(&["forward", "start", "vnc", "--login", "--login"]).is_err());
+        assert!(
+            permission_hint(&selected, &json!({"code":"account_selection_required"}))
+                .unwrap()
+                .contains("forward start ID --login LOGIN_ID")
+        );
+    }
+
+    #[test]
+    fn service_and_terminal_commands_accept_an_account_only_where_it_can_be_selected() {
+        for args in [
+            vec!["service", "run", "s", "--host", "h", "--action", "inspect"],
+            vec!["exec", "h", "--service", "s", "--action", "inspect"],
+            vec!["service", "connect", "s", "--via", "f"],
+            vec!["service", "open", "s", "--host", "h"],
+            vec!["terminal", "last", "h"],
+        ] {
+            let mut expected = parse(&args).unwrap();
+            expected["login"] = json!("operator");
+            let mut selected = args;
+            selected.extend(["--login", "operator"]);
+            assert_eq!(parse(&selected).unwrap(), expected);
+        }
+        assert!(parse(&["service", "open", "s", "--via", "f", "--login", "operator"]).is_err());
+        assert!(parse(&["terminal", "read", "session", "--login", "operator"]).is_err());
+        assert_eq!(
+            parse(&[
+                "service", "run", "s", "--action", "--login", "--login", "acct", "--host", "h"
+            ])
+            .unwrap(),
+            json!({"op":"servicerun","id":"s","host":"h","action":"--login","login":"acct"})
+        );
     }
 
     #[test]

@@ -2,7 +2,7 @@ import { LoginPicker, resolvedDefaultLogin, resolvedLogin } from "../hosts/login
 import { formatUiError } from "@/lib/ui-message";
 import {
   serviceRules,
-  serviceHostIds,
+  serviceHostId,
   hostServiceTarget,
   serviceTarget,
   serviceLoginId,
@@ -275,9 +275,9 @@ export const ServiceCommandsButton = memo(function ServiceCommandsButton({
   if (!ui) return null;
   const services = ui.services.filter((s) => (
     ruleId
-      ? s.ruleIds.includes(ruleId)
+      ? !!serviceTarget(s, ui.data, ruleId)
       : hostId
-        ? serviceHostIds(s, ui.data).includes(hostId)
+        ? serviceHostId(s, ui.data) === hostId
         : false
   ));
   if (!services.length) return null;
@@ -616,7 +616,7 @@ export const HostServices = memo(function HostServices({
   const { t } = useTranslation("commands");
   if (!ui) return null;
   const services = ui.services.filter((s) =>
-    serviceHostIds(s, ui.data).includes(host.id),
+    serviceHostId(s, ui.data) === host.id,
   );
   if (!services.length && !standaloneForwards?.length) return null;
   return (
@@ -1168,9 +1168,13 @@ function PresetCommandScope({ data, onSnapshot, children }: PresetCommandProvide
       error,
     ],
   );
-  const editingHost = editing?.hostIds?.length === 1
-    ? data.hosts.find((host) => host.id === editing.hostIds?.[0])
-    : undefined;
+  const ownerOf = (service: RemoteService) => {
+    const id = serviceHostId(service, data);
+    return data.hosts.find(host => host.id === id);
+  };
+  const reviewEndpoint = (service: RemoteService) =>
+    [ownerOf(service)?.name, ...serviceRules(service, data).map(rule => rule.name)].filter(Boolean).join(" · ");
+  const editingHost = editing ? ownerOf(editing) : undefined;
   return (
     <Context.Provider value={serviceUi}>
       <ServiceRunningContext.Provider value={serviceUi.running}>
@@ -1186,11 +1190,7 @@ function PresetCommandScope({ data, onSnapshot, children }: PresetCommandProvide
           >
             <ServiceReview
               service={inspectingService}
-              endpoint={
-                serviceRules(inspectingService, data)
-                  .map((rule) => rule.name)
-                  .join(" · ") || t("serviceUnbound")
-              }
+              endpoint={reviewEndpoint(inspectingService)}
               renderAction={(action) => action.id !== inspectingService.control?.statusProbe?.actionId && (
                 <div className="inline-actions">
                   <Button type="button" size="xs" variant="outline"
@@ -1225,11 +1225,7 @@ function PresetCommandScope({ data, onSnapshot, children }: PresetCommandProvide
           <ServiceEnableDialog
             key="service-enable"
             service={reviewing}
-            endpoint={
-              serviceRules(reviewing, data)
-                .map((rule) => rule.name)
-                .join(" · ") || data.hosts.filter((host) => serviceHostIds(reviewing, data).includes(host.id)).map((host) => host.name).join(" · ") || t("serviceUnbound")
-            }
+            endpoint={reviewEndpoint(reviewing)}
             busy={busy}
             error={formatUiError(error, t)}
             close={() => setReviewing(null)}
@@ -1390,7 +1386,7 @@ function PresetCommandScope({ data, onSnapshot, children }: PresetCommandProvide
           >
             <ul className="delete-targets">
               {deleting.services.map((service) => (
-                <li key={service.id}>{service.name}</li>
+                <li key={service.id}>{[service.name, ownerOf(service)?.name].filter(Boolean).join(" · ")}</li>
               ))}
             </ul>
             {deleting.impact.forwards.length > 0 && (
@@ -1509,12 +1505,16 @@ export function ServiceEditor({
       label,
     })),
   ];
+  const ownerId = serviceHostId(service, data);
+  const owner = data.hosts.find(host => host.id === ownerId);
   const [draft, setDraft] = useState<RemoteService>(() => {
     const restored = restoreSystemdCommand(service);
+    const login = ownerId && service.loginByHost?.[ownerId];
     return {
       ...restored,
       actions: restored.actions.map(action => ({ ...action, label: serviceActionLabel(action, t) })),
-      hostIds: serviceHostIds(service, data),
+      hostIds: ownerId ? [ownerId] : [],
+      loginByHost: ownerId && typeof login === "string" ? { [ownerId]: login } : {},
     };
   });
   const [templateOpen, setTemplateOpen] = useState(false);
@@ -1522,11 +1522,8 @@ export function ServiceEditor({
   const [addedActionId, setAddedActionId] = useState("");
   const actionToFocus = useRef<string | null>(null);
   const structuredDrafts = useRef(new Map<string, CommandInvocation>());
-  const serviceHosts = data.hosts.filter((host) =>
-    draft.hostIds?.includes(host.id),
-  );
   const affectedRules = serviceRules(service, data).filter(
-    (rule) => rule.kind !== "D" && draft.hostIds?.includes(rule.hostId),
+    (rule) => rule.kind !== "D",
   );
   const needsPort = draft.actions.some(
     (a) =>
@@ -1536,7 +1533,7 @@ export function ServiceEditor({
         : hasServicePort(actionScript(a))),
   );
   const hasServiceTarget =
-    !!draft.hostIds?.length &&
+    !!ownerId &&
     !!(draft.port || draft.actions.length || draft.control?.healthProbe);
   const actionLabels = Object.fromEntries(
     commandKinds.map((kind) => [kind, t(`kind.${kind}`)]),
@@ -1634,7 +1631,7 @@ export function ServiceEditor({
               }),
               executionHostId: "",
               ruleIds: draft.ruleIds.filter((id) =>
-                data.rules.some((rule) => rule.id === id),
+                data.rules.some((rule) => rule.id === id && rule.hostId === ownerId),
               ),
             });
         }}
@@ -2106,32 +2103,20 @@ export function ServiceEditor({
           <div className="service-editor-advanced-body">
             <fieldset className="service-advanced-group service-editor-execution">
               <legend>{t("editorExecution")}</legend>
-              {serviceHosts.map((host) => (
+              {owner && (
                 <LoginPicker
-                  key={host.id}
-                  host={host}
-                  label={
-                    serviceHosts.length > 1
-                      ? `${host.name} · ${t("editorLogin")}`
-                      : t("editorLogin")
-                  }
-                  value={draft.loginByHost?.[host.id]}
+                  host={owner}
+                  label={t("editorLogin")}
+                  value={draft.loginByHost?.[owner.id]}
                   hostDefault={{
-                    label: t("followHostCredential", { user: resolvedDefaultLogin(host)?.user ?? host.user }),
-                    select: () => setDraft((current) => {
-                      const loginByHost = { ...current.loginByHost };
-                      delete loginByHost[host.id];
-                      return { ...current, loginByHost };
-                    }),
+                    label: t("followHostCredential", { user: resolvedDefaultLogin(owner)?.user ?? owner.user }),
+                    select: () => setDraft((current) => ({ ...current, loginByHost: {} })),
                   }}
-                  change={(login) =>
-                    setDraft((current) => ({
-                      ...current,
-                      loginByHost: { ...current.loginByHost, [host.id]: login },
-                    }))
-                  }
+                  change={(login) => setDraft((current) => ({
+                    ...current, loginByHost: { [owner.id]: login },
+                  }))}
                 />
-              ))}
+              )}
               <label
                 className="field service-switch-field service-advanced-switch"
                 htmlFor={`${id}-env`}

@@ -60,7 +60,7 @@ pub(super) fn bind_rule_services(
         if service.revision != link.revision {
             return Err("staleAction".into());
         }
-        if link.selected && !service.host_ids.iter().any(|id| id == host_id) {
+        if link.selected && service.owner_host() != Some(host_id) {
             return Err("serviceUnbound".into());
         }
     }
@@ -112,10 +112,10 @@ fn save_profile(state: &AppState, mut service: Service) -> Result<Snapshot, Stri
         return Err("serviceBusy".into());
     }
     let snapshot = state.snapshot();
+    if service.owner_host().is_none() {
+        return Err("serviceTargetRequired".into());
+    }
     if service.id.is_empty() {
-        if service.host_ids.len() != 1 {
-            return Err("serviceTargetRequired".into());
-        }
         service.rule_ids.clear();
     } else {
         let existing = snapshot
@@ -123,7 +123,7 @@ fn save_profile(state: &AppState, mut service: Service) -> Result<Snapshot, Stri
             .iter()
             .find(|s| s.id == service.id)
             .ok_or("serviceMissing")?;
-        if existing.host_ids != service.host_ids {
+        if !existing.host_ids.is_empty() && existing.host_ids != service.host_ids {
             return Err("serviceUnbound".into());
         }
         service.rule_ids.clone_from(&existing.rule_ids);
@@ -135,9 +135,13 @@ fn save_profile(state: &AppState, mut service: Service) -> Result<Snapshot, Stri
     {
         return Err("hostMissing".into());
     }
-    service
+    if service
         .login_by_host
-        .retain(|id, _| service.host_ids.contains(id));
+        .keys()
+        .any(|id| service.owner_host() != Some(id))
+    {
+        return Err("serviceUnbound".into());
+    }
     if state
         .commands
         .list()
@@ -175,12 +179,17 @@ fn save_profile(state: &AppState, mut service: Service) -> Result<Snapshot, Stri
         .services
         .iter()
         .find(|s| s.id == service.id)
-        .map(|s| s.execution_enabled)
+        .map(|s| s.owner_host().is_some() && s.execution_enabled)
         .unwrap_or(service.execution_enabled);
     // Service ownership comes from host IDs. Drop obsolete forward links in the save transaction.
     service
         .rule_ids
         .retain(|id| next.rules.iter().any(|rule| &rule.id == id));
+    if next.rules.iter().any(|rule| {
+        service.rule_ids.contains(&rule.id) && service.owner_host() != Some(&rule.host_id)
+    }) {
+        return Err("serviceUnbound".into());
+    }
     service.revision = uuid::Uuid::new_v4().to_string();
     for rule in &mut next.rules {
         if service.rule_ids.contains(&rule.id) && rule.kind != ForwardKind::D {
@@ -274,6 +283,9 @@ fn set_execution(
     if service.revision != revision {
         return Err("staleAction".into());
     }
+    if enabled && service.owner_host().is_none() {
+        return Err("serviceTargetRequired".into());
+    }
     service.validate()?;
     service.execution_enabled = enabled;
     service.revision = uuid::Uuid::new_v4().to_string();
@@ -298,19 +310,27 @@ pub struct ServiceDeletionImpact {
 }
 
 impl ServiceDeletionImpact {
-    pub(super) fn collect(c: &Config, hosts: &[Host], selected: &BTreeSet<&str>) -> Self {
+    pub(super) fn collect(c: &Config, selected: &BTreeSet<&str>) -> Self {
+        // A route is removed with its last owning service. Old cards on the same
+        // host can explicitly share an L rule; deleting just one must spare it.
+        let mut owned = BTreeSet::new();
+        let mut retained = BTreeSet::new();
+        for service in &c.services {
+            if let Some(host) = service.owner_host() {
+                let links = if selected.contains(service.id.as_str()) {
+                    &mut owned
+                } else {
+                    &mut retained
+                };
+                links.extend(service.rule_ids.iter().map(|id| (host, id.as_str())));
+            }
+        }
         let forwards: Vec<_> = c
             .rules
             .iter()
-            .filter(|r| {
-                r.kind == ForwardKind::L
-                    && c.services.iter().any(|s| {
-                        selected.contains(s.id.as_str())
-                            && (s.rule_ids.contains(&r.id)
-                                || hosts.iter().find(|h| h.id == r.host_id).is_some_and(|h| {
-                                    crate::service::linked_service_matches(&c.services, s, r, h)
-                                }))
-                    })
+            .filter(|rule| {
+                let link = (rule.host_id.as_str(), rule.id.as_str());
+                rule.kind == ForwardKind::L && owned.contains(&link) && !retained.contains(&link)
             })
             .cloned()
             .collect();
@@ -384,11 +404,7 @@ pub fn preview_service_deletion(
     local(&window)?;
     let c = state.config.lock().unwrap();
     let ids = deletion_ids(&c, &services)?;
-    Ok(ServiceDeletionImpact::collect(
-        &c,
-        &state.configured_hosts(&c),
-        &ids,
-    ))
+    Ok(ServiceDeletionImpact::collect(&c, &ids))
 }
 
 #[tauri::command]
@@ -455,7 +471,7 @@ fn delete_profiles(
 ) -> Result<Vec<String>, String> {
     let mut config = state.config.lock().unwrap();
     let ids = deletion_ids(&config, services)?;
-    let impact = ServiceDeletionImpact::collect(&config, &state.configured_hosts(&config), &ids);
+    let impact = ServiceDeletionImpact::collect(&config, &ids);
     if expected.map_or(!impact.forwards.is_empty(), |e| e != &impact) {
         return Err("staleAction".into());
     }
@@ -789,6 +805,35 @@ mod tests {
         assert!(AppState::isolated(path).snapshot().services.is_empty());
     }
     #[test]
+    fn a_legacy_l_forward_stays_with_the_surviving_service_until_its_last_owner_is_deleted() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = AppState::isolated(temp.path().join("connections.json"));
+        let mut cfg = Config::default();
+        for name in ["first", "second"] {
+            let mut card = service("h");
+            card.id = name.into();
+            card.rule_ids.push("shared-l".into());
+            cfg.services.push(card);
+        }
+        cfg.rules.push(Rule {
+            id: "shared-l".into(),
+            host_id: "h".into(),
+            ..Default::default()
+        });
+        let first = BTreeSet::from(["first"]);
+        let partial = ServiceDeletionImpact::collect(&cfg, &first);
+        assert!(partial.remove(&state, &mut cfg, &first).unwrap().is_empty());
+        assert_eq!(cfg.services[0].rule_ids, ["shared-l"]);
+        let second = BTreeSet::from(["second"]);
+        let last = ServiceDeletionImpact::collect(&cfg, &second);
+        assert_eq!(
+            last.remove(&state, &mut cfg, &second).unwrap(),
+            ["shared-l"]
+        );
+        assert!(cfg.rules.is_empty());
+    }
+
+    #[test]
     fn desktop_deletes_the_reviewed_local_forwards_and_preserves_unrelated_rules() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("connections.json");
@@ -819,7 +864,18 @@ mod tests {
                 ..local.clone()
             });
             config.rules.push(local);
-            ServiceDeletionImpact::collect(&config, &config.hosts, &BTreeSet::from(["web"]))
+            let rules = config.rules.clone();
+            let hosts = config.hosts.clone();
+            assert!(crate::commands::service_owners::bind_inferred_forwards(
+                &mut config.services,
+                &rules,
+                &hosts
+            ));
+            // Saving another card with the same port cannot erase the first card's L route.
+            let mut other = service("h");
+            other.id = "other-card".into();
+            config.services.push(other);
+            ServiceDeletionImpact::collect(&config, &BTreeSet::from(["web"]))
         };
         let targets = [ServiceRevision {
             id: "web".into(),
@@ -837,14 +893,15 @@ mod tests {
         );
         let current = {
             let config = state.config.lock().unwrap();
-            ServiceDeletionImpact::collect(&config, &config.hosts, &BTreeSet::from(["web"]))
+            ServiceDeletionImpact::collect(&config, &BTreeSet::from(["web"]))
         };
         assert_eq!(
             delete_profiles(&state, &targets, Some(&current)).unwrap(),
             ["local"]
         );
         let saved = AppState::isolated(path).snapshot();
-        assert!(saved.services.is_empty());
+        assert_eq!(saved.services.len(), 1);
+        assert_eq!(saved.services[0].id, "other-card");
         assert_eq!(saved.rules.len(), 1);
         assert_eq!(saved.rules[0].id, "dynamic");
     }
@@ -899,10 +956,14 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), file);
         assert_eq!(state.snapshot().rules[0].name, "forward");
         let current = state.snapshot().services[0].revision.clone();
-        super::super::save_rule_profile(&state, rule, Some(link(current, false))).unwrap();
-        assert!(AppState::isolated(path).snapshot().services[0]
-            .rule_ids
-            .is_empty());
+        assert_eq!(
+            super::super::save_rule_profile(&state, rule, Some(link(current, false))).unwrap_err(),
+            "serviceUnbound"
+        );
+        assert_eq!(
+            AppState::isolated(path).snapshot().services[0].rule_ids,
+            ["r"]
+        );
         assert!(state.commands.list().is_empty());
         assert!(state.terminals.list().is_empty());
     }
@@ -977,6 +1038,31 @@ mod tests {
         assert!(save_profile(&state, saved).is_err());
         assert_eq!(state.snapshot().services[0].host_ids, ["one"]);
         assert!(state.snapshot().runtimes.is_empty());
+
+        let mut unassigned = state.snapshot().services[0].clone();
+        unassigned.id = "unassigned".into();
+        unassigned.host_ids.clear();
+        unassigned.execution_enabled = true;
+        state
+            .config
+            .lock()
+            .unwrap()
+            .services
+            .push(unassigned.clone());
+        assert_eq!(
+            set_execution(&state, &unassigned.id, &unassigned.revision, true, true).unwrap_err(),
+            "serviceTargetRequired"
+        );
+        unassigned.host_ids.push("two".into());
+        let snapshot = save_profile(&state, unassigned).unwrap();
+        let claimed = snapshot
+            .services
+            .iter()
+            .find(|s| s.id == "unassigned")
+            .unwrap();
+        assert_eq!(claimed.owner_host(), Some("two"));
+        assert!(!claimed.execution_enabled);
+        set_execution(&state, &claimed.id, &claimed.revision, true, true).unwrap();
     }
     #[test]
     fn service_execution_follows_host_credential_until_explicitly_overridden() {

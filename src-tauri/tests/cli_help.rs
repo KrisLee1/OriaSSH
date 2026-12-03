@@ -1,15 +1,19 @@
 // Help must work before an agent has a profile or a desktop connection.
 use std::process::Command;
 
-fn help(args: &[&str]) -> Vec<u8> {
+fn offline(args: &[&str]) -> std::process::Output {
     let isolated = tempfile::tempdir().unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_oriassh"))
+    Command::new(env!("CARGO_BIN_EXE_oriassh"))
         .env("ORIASSH_TEST_DATA_DIR", isolated.path())
         .env("ORIASSH_AGENT_KEY_DIR", isolated.path().join("profiles"))
         .args(args)
         .env("ORIASSH_AGENT_NAME", "")
         .output()
-        .unwrap();
+        .unwrap()
+}
+
+fn help(args: &[&str]) -> Vec<u8> {
+    let result = offline(args);
     assert!(result.status.success(), "{args:?}");
     result.stdout
 }
@@ -43,6 +47,27 @@ fn host_and_service_help_show_login_and_launch_commands() {
         let output = help(&["help", topic]);
         assert!(String::from_utf8_lossy(&output).contains(command));
     }
+}
+
+#[test]
+fn service_open_usage_errors_lead_to_the_offline_route_guide() {
+    let result = offline(&[
+        "--agent",
+        "Fixture",
+        "service",
+        "open",
+        "fixture",
+        "--start-forward",
+        "--browser",
+        "firefox",
+    ]);
+    assert_eq!(result.status.code(), Some(1));
+    let error: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(error["code"], "invalid_arguments");
+    assert_eq!(error["hint"], "Run oriassh help service open for usage.");
+    let guide = String::from_utf8(help(&["help", "service", "open"])).unwrap();
+    assert!(guide.contains("startForwardIds") && guide.contains("forwards[].id"));
+    assert!(guide.contains("--start-forward") && guide.contains("VNC opens in OriaSSH"));
 }
 
 #[test]

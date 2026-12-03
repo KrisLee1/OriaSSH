@@ -52,56 +52,51 @@ fn observations(state: &AppState) -> Vec<Observation> {
     let s = state.snapshot();
     let mut facts = Vec::new();
     for service in &s.services {
-        let mut targets: BTreeMap<&str, Vec<Option<&str>>> = BTreeMap::new();
-        for rule in s.rules.iter().filter(|r| service.rule_ids.contains(&r.id)) {
-            targets
-                .entry(&rule.host_id)
-                .or_default()
-                .push(Some(&rule.id));
-        }
-        for host in &service.host_ids {
-            targets.entry(host).or_default().push(None);
-        }
-        if targets.is_empty() {
-            targets.insert("", vec![None]);
-        }
-        for (host_id, rules) in targets {
-            let host = s.hosts.iter().find(|h| h.id == host_id);
-            let primary = crate::model::primary_login_id(host_id);
-            let alternatives = host.into_iter().flat_map(|h| {
-                (!h.credential_only)
-                    .then_some(primary.as_str())
-                    .into_iter()
-                    .chain(h.logins.iter().map(|l| l.id.as_str()))
-            });
-            let mut seen = std::collections::HashSet::new();
-            for (index, login) in std::iter::once(None)
-                .chain(alternatives.map(Some))
-                .enumerate()
-            {
-                let path = host
-                    .and_then(|host| service.execution_login(host, login).ok())
-                    .and_then(|host| route(&s, host).ok());
-                let login_id = path.as_ref().and_then(|p| p.last()).map(Host::login_id);
-                if !seen.insert(login_id.clone()) {
-                    continue;
-                }
-                let identity = path
-                    .as_ref()
-                    .map(|p| control::identity(p))
-                    .unwrap_or_default();
-                let mut fact = state.observations.view(service, &identity, timestamp());
-                // Keep the saved target's unknown state even before its first check.
-                // Other logins have independent user managers and appear once observed.
-                if index > 0 && fact.revision == 0 {
-                    continue;
-                }
-                fact.host_id = Some(host_id.into());
-                fact.login_id = login_id;
-                for rule in &rules {
-                    fact.rule_id = rule.map(str::to_owned);
-                    facts.push(fact.clone());
-                }
+        let Some(host_id) = service.owner_host() else {
+            continue;
+        };
+        let rules: Vec<_> = s
+            .rules
+            .iter()
+            .filter(|r| r.host_id == host_id && service.rule_ids.contains(&r.id))
+            .map(|r| Some(r.id.as_str()))
+            .chain(std::iter::once(None))
+            .collect();
+        let host = s.hosts.iter().find(|h| h.id == host_id);
+        let primary = crate::model::primary_login_id(host_id);
+        let alternatives = host.into_iter().flat_map(|h| {
+            (!h.credential_only)
+                .then_some(primary.as_str())
+                .into_iter()
+                .chain(h.logins.iter().map(|l| l.id.as_str()))
+        });
+        let mut seen = std::collections::HashSet::new();
+        for (index, login) in std::iter::once(None)
+            .chain(alternatives.map(Some))
+            .enumerate()
+        {
+            let path = host
+                .and_then(|host| service.execution_login(host, login).ok())
+                .and_then(|host| route(&s, host).ok());
+            let login_id = path.as_ref().and_then(|p| p.last()).map(Host::login_id);
+            if !seen.insert(login_id.clone()) {
+                continue;
+            }
+            let identity = path
+                .as_ref()
+                .map(|p| control::identity(p))
+                .unwrap_or_default();
+            let mut fact = state.observations.view(service, &identity, timestamp());
+            // Keep the saved target's unknown state even before its first check.
+            // Other logins have independent user managers and appear once observed.
+            if index > 0 && fact.revision == 0 {
+                continue;
+            }
+            fact.host_id = Some(host_id.into());
+            fact.login_id = login_id;
+            for rule in &rules {
+                fact.rule_id = rule.map(str::to_owned);
+                facts.push(fact.clone());
             }
         }
     }

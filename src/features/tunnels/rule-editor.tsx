@@ -148,11 +148,16 @@ export function RuleEditor({
   const existingServices = services.filter((service) => !!draft.id && service.ruleIds.includes(draft.id));
   const [localServiceIds, setLocalServiceIds] = useState(() => existingServices.map((service) => service.id));
   const serviceIds = selectedServiceIds ?? localServiceIds;
-  const availableServices = services.filter((service) =>
-    service.hostIds?.includes(draft.hostId) ??
-    (savedRule?.hostId === draft.hostId && service.ruleIds.includes(draft.id)),
-  );
-  const boundService = !dynamic && savedRule?.kind === draft.kind
+  const availableServices = services.filter(service => service.hostIds
+    ? service.hostIds.length === 1 && service.hostIds[0] === draft.hostId
+    : savedRule?.hostId === draft.hostId && service.ruleIds.includes(draft.id));
+  const local = draft.kind === "L";
+  const localOwners = availableServices.filter(service => !!service.port);
+  const selectedOwners = localOwners.filter(service => serviceIds.includes(service.id));
+  const selectedOwner = selectedOwners.length === 1 ? selectedOwners[0] : undefined;
+  const legacyStandalone = savedRule?.kind === "L" && savedRule.hostId === draft.hostId && !existingServices.length;
+  const chooseServices = onServicesChange ?? setLocalServiceIds;
+  const boundService = local ? selectedOwner : remote && savedRule?.kind === draft.kind
     ? existingServices.find((service) => availableServices.includes(service))
     : undefined;
   const linkedPort = boundService?.port;
@@ -175,7 +180,7 @@ export function RuleEditor({
     })));
   };
   const loopback = ["127.0.0.1", "::1", "localhost"].includes(draft.bindAddress);
-  const canSave = !busy && selected && !selected.diagnostics.length &&
+  const canSave = !busy && (!local || selectedOwner || legacyStandalone) && selected && !selected.diagnostics.length &&
     (!dynamic || ["127.0.0.1", "::1"].includes(draft.bindAddress));
   const change = (r: Partial<Rule>) => onChange({ ...draft, ...r });
   const types = (["L", "R", "D"] as const).map(value => ({ value, label: t(`type${value}`) }));
@@ -209,6 +214,7 @@ export function RuleEditor({
             <Select items={types} value={draft.kind}
               onValueChange={(kind) => {
                 if (!kind || kind === draft.kind) return;
+                if (kind === "L" && serviceIds.length > 1) chooseServices([]);
                 change({
                   kind,
                   bindAddress: "127.0.0.1",
@@ -305,9 +311,32 @@ export function RuleEditor({
           </section>}
         </div>
       </fieldset>
+      {local && (
+        <div className="field">
+          <label htmlFor={`${formId}-owner`}>{t("forwardOwner", { ns: "commands" })}</label>
+          <Select
+            name="ownerServiceId"
+            required={!legacyStandalone}
+            value={selectedOwner?.id ?? null}
+            onValueChange={(id) => { if (id) chooseServices([id]); }}
+            disabled={busy || !localOwners.length}
+            items={localOwners.map(service => ({ value: service.id, label: service.name }))}
+          >
+            <SelectTrigger id={`${formId}-owner`} aria-describedby={!localOwners.length && !legacyStandalone ? `${formId}-owner-hint` : undefined}>
+              <SelectValue placeholder={t(legacyStandalone ? "standaloneForward" : "chooseForwardOwner", { ns: "commands" })} />
+            </SelectTrigger>
+            <SelectContent>
+              {localOwners.map(service => (
+                <SelectItem key={service.id} value={service.id}>{service.name}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {!localOwners.length && !legacyStandalone && <p className="muted" id={`${formId}-owner-hint`}>{t("forwardOwnerRequiresPort", { ns: "commands" })}</p>}
+        </div>
+      )}
       {dynamic ? (
         <ServicePicker services={availableServices} value={serviceIds}
-          onChange={onServicesChange ?? setLocalServiceIds} disabled={busy} />
+          onChange={chooseServices} disabled={busy} />
       ) : (
         <ServiceProtocolPicker value={draft.serviceProtocol} disabled={false}
           onChange={(serviceProtocol) => change({ serviceProtocol })} />

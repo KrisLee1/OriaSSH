@@ -142,7 +142,7 @@ export function AgentSkillRow({ snapshot, failed, disabled, showPath = false, on
   }
   return (
     <Item role="listitem" className="rounded-none border-0" data-agent-onboarding-row="skill">
-      <ItemContent className="min-w-28">
+      <ItemContent className="min-w-24">
         <ItemTitle>{t("agentAccess.onboarding.skill")}</ItemTitle>
         {showPath && snapshot?.installedRoot && (
           <code dir="ltr" className="select-text wrap-anywhere text-xs text-muted-foreground">
@@ -154,7 +154,7 @@ export function AgentSkillRow({ snapshot, failed, disabled, showPath = false, on
           <ItemDescription role="status">{t("agentAccess.onboarding.skillMissing")}</ItemDescription>
         )}
       </ItemContent>
-      <ItemActions className="max-w-full flex-wrap">
+      <ItemActions className="max-w-full flex-wrap gap-1.5">
         {snapshot?.updateAvailable && (
           <Button type="button" size="sm" variant="outline" disabled={disabled || failed || changing}
             onClick={() => void changeInstallation("update")}>

@@ -175,7 +175,7 @@ impl Endpoint {
             return None;
         }
         let candidates = snapshot.services.iter().filter(|service| {
-            service.host_ids.contains(&rule.host_id)
+            service.owner_host() == Some(rule.host_id.as_str())
                 && service.port == Some(rule.target_port)
                 && service
                     .direct_protocol
@@ -224,7 +224,7 @@ impl Endpoint {
                     && service
                         .direct_protocol
                         .is_none_or(|protocol| protocol == DirectProtocol::Vnc)
-                    && service.host_ids.contains(&host.id))
+                    && service.owner_host() == Some(host.id.as_str()))
                 .then_some((service, host))
             })
         });
@@ -631,69 +631,9 @@ pub(crate) fn launch(
     if internal || is_default_vnc(app.clone()) {
         return open_with_host(app, Endpoint::parse(url)?, Some(host_id), context);
     }
-    open_default(app, url)
-}
-
-fn open_default(app: &AppHandle, url: &str) -> Result<(), String> {
-    let failed = |detail: String| {
+    crate::service::open_registered_url(app, url).map_err(|detail| {
         crate::native_message::message("openVncFailed", serde_json::json!({ "e": detail }))
-    };
-    #[cfg(target_os = "macos")]
-    {
-        // The detached shell launcher only reports whether /usr/bin/open spawned.
-        // Wait for Launch Services to accept or reject the URL.
-        let _ = app;
-        let result = std::process::Command::new("/usr/bin/open")
-            .arg(url)
-            .output()
-            .map_err(|error| failed(error.to_string()))?;
-        if result.status.success() {
-            Ok(())
-        } else {
-            Err(failed(
-                String::from_utf8_lossy(&result.stderr).trim().into(),
-            ))
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        use tauri_plugin_shell::ShellExt;
-        #[cfg(windows)]
-        windows_protocol_handler(windows::core::w!("vnc"))
-            .map_err(|error| failed(error.to_string()))?;
-        #[allow(deprecated)]
-        app.shell()
-            .open(url, None)
-            .map_err(|e| failed(e.to_string()))
-    }
-}
-
-#[cfg(windows)]
-fn windows_protocol_handler(scheme: windows::core::PCWSTR) -> windows::core::Result<()> {
-    use windows::Win32::{
-        Foundation::ERROR_NO_ASSOCIATION,
-        UI::Shell::{
-            AssocQueryStringW, ASSOCF_IS_PROTOCOL, ASSOCSTR_COMMAND, ASSOCSTR_DDECOMMAND,
-            ASSOCSTR_DELEGATEEXECUTE, ASSOCSTR_DROPTARGET,
-        },
-    };
-    // A bare URL Protocol marker resolves to its own ProgID even with no
-    // handler. Check the resolved verb, including COM-based packaged handlers.
-    for field in [
-        ASSOCSTR_COMMAND,
-        ASSOCSTR_DELEGATEEXECUTE,
-        ASSOCSTR_DROPTARGET,
-        ASSOCSTR_DDECOMMAND,
-    ] {
-        let mut length = 0;
-        if unsafe { AssocQueryStringW(ASSOCF_IS_PROTOCOL, field, scheme, None, None, &mut length) }
-            .is_ok()
-            && length > 1
-        {
-            return Ok(());
-        }
-    }
-    Err(ERROR_NO_ASSOCIATION.to_hresult().into())
+    })
 }
 
 #[cfg(windows)]

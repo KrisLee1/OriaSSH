@@ -46,7 +46,8 @@ export function groupPositions(
   const local = saved.local || { x: 0, y: 0 };
   const serviceRows = new Map<string, number>();
   for (const service of services) {
-    for (const hostId of service.hostIds ?? []) {
+    const hostId = service.hostIds?.length === 1 && service.hostIds[0];
+    if (hostId) {
       serviceRows.set(hostId, (serviceRows.get(hostId) ?? 0) + 1);
     }
   }

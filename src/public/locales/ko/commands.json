@@ -13,7 +13,7 @@
   "delete": "삭제",
   "execute": "실행",
   "executeHint": "실행하기 전에 호스트와 스크립트를 확인하세요.",
-  "deleteHint": "서비스 설정을 삭제하면 연결된 로컬 포워딩도 중지되고 삭제됩니다. 원격 서비스는 계속 실행됩니다.",
+  "deleteHint": "원격 서비스는 계속 실행됩니다.",
   "deletedLocalForwards": "중지하고 삭제할 로컬 포워딩",
   "unlinkedServices": "연결이 해제되는 다른 서비스",
   "retryAuth": "인증 정보로 다시 시도",
@@ -126,8 +126,8 @@
     "servicePackageLimit": "패키지 크기 또는 항목 수 제한을 초과했습니다.",
     "templateInvalid": "서비스 또는 컨테이너 이름이 잘못되었습니다.",
     "templateUnsupported": "지원하지 않는 템플릿입니다.",
-    "serviceTargetRequired": "연결된 전달 선택",
-    "serviceUnbound": "연결된 전달 없음",
+    "serviceTargetRequired": "이 서비스의 호스트나 연결된 포워딩을 선택하세요.",
+    "serviceUnbound": "선택한 대상이 이 서비스에 연결되어 있지 않습니다.",
     "terminalRequired": "일치하는 실행 방식을 선택하세요."
   },
   "service": {
@@ -243,6 +243,10 @@
   },
   "services": "서비스",
   "editService": "서비스 편집",
+  "forwardOwner": "소속 서비스",
+  "standaloneForward": "독립 포워딩",
+  "chooseForwardOwner": "서비스 선택",
+  "forwardOwnerRequiresPort": "로컬 포워딩을 만들려면 이 호스트에 포트가 설정된 서비스를 추가하세요.",
   "associatedServices": "연결된 서비스",
   "selectServices": "서비스 선택…",
   "noServices": "이 호스트에 서비스가 없습니다. 호스트 카드에서 추가하세요.",
@@ -267,9 +271,8 @@
   "serviceColor": "서비스 색상",
   "serviceIcon": "서비스 아이콘",
   "serviceIcons": "서비스",
-  "serviceTargetRequired": "연결된 전달 선택",
-  "serviceUnbound": "연결된 전달 없음",
-  "boundTargetHint": "실행 호스트는 연결된 전달을 따릅니다.",
+  "serviceTargetRequired": "이 서비스의 호스트나 연결된 포워딩을 선택하세요.",
+  "serviceUnbound": "선택한 대상이 이 서비스에 연결되어 있지 않습니다.",
   "commandCount": "명령 {{count}}개",
   "batch": {
     "deleteTitle": "서비스 {{count}}개 삭제"

@@ -305,6 +305,23 @@ impl Capability {
     }
 }
 impl Policy {
+    pub(crate) fn migrate_service_id(&mut self, host: &str, old: &str, new: &str) {
+        if old == new {
+            return;
+        }
+        for agent in self.agents.values_mut() {
+            if let Some(scope) = agent.account_policies.get_mut(host) {
+                for account in scope.accounts.values_mut() {
+                    account.service_actions.remove(new);
+                    if let Some(actions) = account.service_actions.remove(old) {
+                        // The original revision remains bound to the reviewed command and route.
+                        account.service_actions.insert(new.to_owned(), actions);
+                    }
+                }
+            }
+        }
+    }
+
     pub(crate) fn new_install() -> Self {
         Self {
             enabled: true,
@@ -708,7 +725,7 @@ fn config_mode(agent: &Agent, cap: Capability, host: Option<&Host>) -> Mode {
 fn config_inventory(agent: &Agent, cfg: &Config, hosts: &[Host]) -> Value {
     let mut cards = Vec::new();
     let mut service_hosts = BTreeSet::new();
-    let mut forward_hosts = BTreeSet::new();
+    let mut forward_hosts = BTreeMap::new();
     for host in hosts.iter().filter(|h| managed(cfg, h)) {
         let allowed = |cap| {
             agent.preset.is_some()
@@ -720,28 +737,51 @@ fn config_inventory(agent: &Agent, cfg: &Config, hosts: &[Host]) -> Value {
         let services = allowed(Capability::Service);
         let forwards = allowed(Capability::Forward);
         if services {
-            service_hosts.insert(&host.id);
+            service_hosts.insert(host.id.as_str());
         }
         if forwards {
-            forward_hosts.insert(&host.id);
+            forward_hosts.insert(&host.id, host);
         }
         if services || forwards || allowed(Capability::Host) {
             cards.push(json!({"id":host.id,"name":host.name}));
         }
     }
+    let mut forwards = Vec::new();
+    let mut rules_by_endpoint: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for rule in &cfg.rules {
+        if let Some(&host) = forward_hosts.get(&rule.host_id) {
+            forwards.push(json!({"id":rule.id,"name":rule.name,"hostId":rule.host_id,"kind":rule.kind,"serviceProtocol":rule.service_protocol}));
+            if rule.kind == crate::model::ForwardKind::L {
+                rules_by_endpoint
+                    .entry((rule.host_id.as_str(), rule.target_port))
+                    .or_default()
+                    .push((rule, host));
+            }
+        }
+    }
     let services: Vec<_> = cfg
         .services
         .iter()
-        .filter(|s| {
-            !s.host_ids.is_empty() && s.host_ids.iter().all(|id| service_hosts.contains(id))
+        .filter_map(|service| {
+            let host_id = service.owner_host()?;
+            if !service_hosts.contains(host_id) {
+                return None;
+            }
+            let start_forward_ids: BTreeSet<_> = service
+                .port
+                .and_then(|port| rules_by_endpoint.get(&(host_id, port)))
+                .into_iter()
+                .flatten()
+                .filter(|(rule, host)| {
+                    remote::open_service::saved_service_forward(service, rule, host)
+                })
+                .map(|(rule, _)| &rule.id)
+                .collect();
+            Some(
+                json!({"id":service.id,"name":service.name,"hostId":host_id,"hostIds":[host_id],
+                "directProtocol":service.direct_protocol,"startForwardIds":start_forward_ids}),
+            )
         })
-        .map(|s| json!({"id":s.id,"name":s.name,"hostIds":s.host_ids,"directProtocol":s.direct_protocol}))
-        .collect();
-    let forwards: Vec<_> = cfg
-        .rules
-        .iter()
-        .filter(|r| forward_hosts.contains(&r.host_id))
-        .map(|r| json!({"id":r.id,"name":r.name,"hostId":r.host_id,"kind":r.kind,"serviceProtocol":r.service_protocol}))
         .collect();
     json!({"status":"ok","hosts":cards,"services":services,"forwards":forwards})
 }
@@ -806,6 +846,14 @@ fn add_discovered_host(agent: &mut Agent, host: &Host) {
         },
     );
 }
+fn forward_runtime_login(agent: &Agent, runtime: &crate::model::Runtime) -> Option<String> {
+    if agent.managed_policy() || runtime.run_id.starts_with("agent:") {
+        runtime.host_snapshot.as_ref().map(Host::login_id)
+    } else {
+        None
+    }
+}
+
 fn forward_status(
     state: &AppState,
     agent: &Agent,
@@ -821,12 +869,10 @@ fn forward_status(
     if let Some(rt) = runtime.filter(|r| r.status == "listening") {
         let mut route = rt.jump_snapshots.clone();
         route.push(rt.host_snapshot.clone().ok_or("scope_changed")?);
-        let endpoint = route.last().ok_or("scope_changed")?;
-        let expected = if agent.managed_policy() {
-            read_agent_route(agent, hosts, endpoint)?
-        } else {
-            read_route(hosts, host)?
-        };
+        let login = forward_runtime_login(agent, rt);
+        let endpoint = agent.resolve_login(host, login.as_deref())?;
+        let expected =
+            crate::service_control::identity(&remote::resolved_route(agent, hosts, &endpoint)?);
         if expected != crate::service_control::identity(&route) {
             return Err("scope_changed".into());
         }
@@ -845,8 +891,8 @@ fn forward_status(
             return true;
         }
         let mut configured = rule.clone();
-        if agent.managed_policy() {
-            configured.login_identity_id = runtime.host_snapshot.as_ref().map(Host::login_id);
+        if let Some(login) = forward_runtime_login(agent, runtime) {
+            configured.login_identity_id = Some(login);
         } else {
             configured.resolve_host_login(host);
         }
@@ -865,7 +911,7 @@ fn forward_status(
             Some("Use forward open-browser for a listening D (SOCKS5) forward."),
         )
     } else if !visible {
-        (Some("service_protocol_required"), Some("Set forward.serviceProtocol to the actual service protocol (http, https or vnc) using config preview and config apply. See oriassh help forward."))
+        (Some("service_protocol_required"), Some("For a known VNC endpoint, use forward open ID --vnc after the forward is listening. To enable the desktop button, save forward.serviceProtocol using config preview and config apply."))
     } else if crate::service::remote_loopback(rule) {
         (Some("remote_loopback"), Some("The R forward listens on the SSH server's loopback and cannot be opened from this computer."))
     } else if phase != "listening" {
@@ -898,7 +944,7 @@ fn forward_status(
 fn login_items(host: &Host) -> Result<Value, String> {
     let current = host.default_login()?.login_id();
     let items: Vec<_> = draft::login_choices(host).collect();
-    Ok(json!({"currentLoginId":current,"items":items}))
+    Ok(json!({"currentLoginId":current,"defaultLoginId":host.default_login_id,"items":items}))
 }
 
 fn agent_login_items(agent: &Agent, host: &Host) -> Result<Value, String> {
@@ -912,7 +958,14 @@ fn agent_login_items(agent: &Agent, host: &Host) -> Result<Value, String> {
     let items = draft::login_choices(host)
         .filter(|login| agent.resolve_login(host, Some(&login.id)).is_ok())
         .collect::<Vec<_>>();
-    Ok(json!({"currentLoginId":current, "items":items}))
+    let default = current.as_ref().filter(|id| {
+        agent
+            .account_policies
+            .get(&host.id)
+            .and_then(|scope| scope.default_login.as_ref())
+            == Some(id)
+    });
+    Ok(json!({"currentLoginId":current, "defaultLoginId":default, "items":items}))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -991,7 +1044,7 @@ fn authorized<'a>(
     }
     if let Some(id) = d.deleted_service() {
         let s = c.services.iter().find(|s| s.id == id).ok_or("denied")?;
-        if !host.is_some_and(|h| s.host_ids.contains(&h.id)) {
+        if !host.is_some_and(|h| s.owner_host() == Some(h.id.as_str())) {
             return Err("denied".into());
         }
         let scope = |id: &str, cap| {
@@ -1000,13 +1053,11 @@ fn authorized<'a>(
                 .find(|h| h.id == id && managed(c, h))
                 .map_or(Mode::Deny, |h| config_mode(agent, cap, Some(h)))
         };
-        for id in &s.host_ids {
-            mode = mode
-                .min(scope(id, Capability::Delete))
-                .min(scope(id, Capability::Service));
-        }
-        let impact =
-            super::command_api::ServiceDeletionImpact::collect(c, hosts, &BTreeSet::from([id]));
+        let owner = s.owner_host().ok_or("denied")?;
+        mode = mode
+            .min(scope(owner, Capability::Delete))
+            .min(scope(owner, Capability::Service));
+        let impact = super::command_api::ServiceDeletionImpact::collect(c, &BTreeSet::from([id]));
         for rule in &impact.forwards {
             mode = mode
                 .min(scope(&rule.host_id, Capability::Delete))
@@ -1018,25 +1069,9 @@ fn authorized<'a>(
                 .iter()
                 .find(|s| s.id == linked.id)
                 .ok_or("denied")?;
-            for host in &service.host_ids {
-                mode = mode.min(scope(host, Capability::Service));
-            }
-        }
-    }
-    for id in d.shared_owners(c) {
-        let related = hosts
-            .iter()
-            .find(|h| h.id == id && managed(c, h))
-            .ok_or("denied")?;
-        mode = mode.min(config_mode(agent, Capability::Service, Some(related)));
-        if d.changes_linked_port(c) {
-            mode = mode.min(config_mode(agent, Capability::Forward, Some(related)));
-        }
-        if d.edits_commands() {
-            mode = mode.min(config_mode(
-                agent,
-                Capability::ServiceCommands,
-                Some(related),
+            mode = mode.min(scope(
+                service.owner_host().ok_or("denied")?,
+                Capability::Service,
             ));
         }
     }
@@ -1206,12 +1241,7 @@ fn visible_directories<'a>(
         .collect()
 }
 fn permission_preview_key(cfg: &Config, hosts: &[Host]) -> String {
-    digest(&(
-        cfg.agent_access.revision,
-        &cfg.rules,
-        &cfg.services,
-        hosts.iter().filter(|h| managed(cfg, h)).collect::<Vec<_>>(),
-    ))
+    digest(&(cfg.agent_access.revision, &cfg.rules, &cfg.services, hosts))
 }
 
 fn permission_view(c: &Config, hosts: &[Host]) -> Vec<Value> {
@@ -1266,8 +1296,8 @@ fn permission_view(c: &Config, hosts: &[Host]) -> Vec<Value> {
                 "directories":hosts.iter().filter(|h|managed(c,h)).filter_map(|h| directories(agent,hosts,h).map(|roots|(&h.id,roots))).collect::<BTreeMap<_,_>>(),
                 "projectRoots":hosts.iter().filter(|h|managed(c,h)).filter_map(|h| project_roots(agent,hosts,h).map(|roots|(&h.id,roots))).collect::<BTreeMap<_,_>>(),
                 "roots":roots(false),"writeRoots":roots(true),"id":id, "name":agent.name, "icon":agent.icon, "create":agent.general_mode(Capability::Create),
-                "softwarePreset":agent.software_preset.or(agent.preset), "sshPreset":agent.ssh_preset.or(agent.preset),
-                "hostPresets":agent.host_presets, "accountPolicies":hosts.iter().filter(|h| managed(c,h))
+                "defaultPreset":agent.default_preset(), "softwarePreset":agent.software_preset.or(agent.preset), "sshPreset":agent.ssh_preset.or(agent.preset),
+                "supportsManagedAccounts":agent.managed_policy(), "hostPresets":agent.host_presets, "accountPolicies":hosts.iter().filter(|h| managed(c,h))
                     .map(|h|(&h.id, agent.account_snapshot(c,hosts,h))).collect::<BTreeMap<_,_>>(),
                 "preset":agent.preset, "visibility":visibility, "nextUniformAccess":agent.default_host_access(), "unifiedSsh":agent.unified_ssh,"permissionPreview":uniform_preview,"customPreset":agent.custom_permissions(),"exposedForwards":exposed_forwards,"hostDefault":agent.host_default, "effectiveHostDefault":agent.default_host_access(), "presetHostAccess":agent.preset_host_access, "sshDefaults":default_ssh,
                 "localDirectories":agent.local_directories,
@@ -1524,10 +1554,23 @@ pub enum Edit {
         agent: String,
         software: Option<Preset>,
         ssh: Option<Preset>,
+        local: Option<Preset>,
         preview: Option<String>,
         #[serde(default)]
         trust_accounts: BTreeMap<String, String>,
         future_access: Option<Mode>,
+    },
+    RevokeServiceAccess {
+        agent: String,
+        host: String,
+        login: String,
+    },
+    ManagedAccount {
+        agent: String,
+        host: String,
+        login: String,
+        enabled: bool,
+        preview: Option<String>,
     },
     HostPreset {
         agent: String,
@@ -1847,6 +1890,7 @@ fn edit_policy(state: &AppState, revision: u64, edit: Edit) -> Result<(), String
             agent,
             software: Some(preset),
             ssh: None,
+            local: None,
             preview,
             trust_accounts: BTreeMap::new(),
             future_access: None,
@@ -1859,6 +1903,7 @@ fn edit_policy(state: &AppState, revision: u64, edit: Edit) -> Result<(), String
             agent,
             software: None,
             ssh: Some(preset),
+            local: None,
             preview,
             trust_accounts: BTreeMap::new(),
             future_access: None,
@@ -1903,6 +1948,7 @@ fn edit_policy(state: &AppState, revision: u64, edit: Edit) -> Result<(), String
             agent,
             software,
             ssh,
+            local,
             preview,
             trust_accounts,
             future_access,
@@ -1911,22 +1957,27 @@ fn edit_policy(state: &AppState, revision: u64, edit: Edit) -> Result<(), String
             {
                 return Err("review_required".into());
             }
-            if software == Some(Preset::Full) || ssh == Some(Preset::Full) {
+            if [software, ssh, local].contains(&Some(Preset::Full)) {
                 check_preview(&preview)?;
             }
-            if [software, ssh]
+            if [software, ssh, local]
                 .into_iter()
                 .any(|preset| matches!(preset, Some(Preset::Prompt | Preset::ReadOnly)))
             {
                 p.direct_access = false;
             }
             let a = p.agents.get_mut(&agent).ok_or("unknown_agent")?;
-            a.activate_policy();
+            if software.is_some() || ssh.is_some() {
+                a.activate_policy();
+            }
             if let Some(preset) = software {
                 a.software_preset = Some(preset);
             }
             if let Some(preset) = ssh {
                 a.ssh_preset = Some(preset);
+            }
+            if let Some(preset) = local {
+                a.local_preset = Some(preset);
             }
             if let Some(access) = future_access {
                 a.set_new_host_access(&hosts, Some(access));
@@ -1950,6 +2001,32 @@ fn edit_policy(state: &AppState, revision: u64, edit: Edit) -> Result<(), String
                     }
                 }
             }
+        }
+        Edit::RevokeServiceAccess { agent, host, login } => {
+            let account = p
+                .agents
+                .get_mut(&agent)
+                .ok_or("unknown_agent")?
+                .account_policies
+                .get_mut(&host)
+                .and_then(|s| s.accounts.get_mut(&login))
+                .ok_or("unknown_account")?;
+            account.service_access = None;
+        }
+        Edit::ManagedAccount {
+            agent,
+            host,
+            login,
+            enabled,
+            preview,
+        } => {
+            if enabled {
+                check_preview(&preview)?;
+            }
+            p.agents
+                .get_mut(&agent)
+                .ok_or("unknown_agent")?
+                .set_managed_account(&hosts, policy_host(&host)?, &login, enabled)?;
         }
         Edit::HostPreset {
             agent,
@@ -1986,6 +2063,8 @@ fn edit_policy(state: &AppState, revision: u64, edit: Edit) -> Result<(), String
                 account.grant.modes.clear();
                 account.grant.capability_routes.clear();
                 account.grant.reviewed_forwards.clear();
+                account.managed_route = None;
+                account.service_access = None;
                 account.fixed_commands.clear();
                 account.service_actions.clear();
             }
@@ -2017,6 +2096,14 @@ fn edit_policy(state: &AppState, revision: u64, edit: Edit) -> Result<(), String
                     user: candidate.user.clone(),
                     ..Default::default()
                 };
+            }
+            // Selecting a default login leaves the account's existing authorizations intact.
+            // An explicit access decision supersedes the policy created by service consent.
+            let explicit_restriction = !make_default && transit.is_none() && mode != Mode::Allow;
+            if mode != account.mode || explicit_restriction || transit == Some(true) {
+                account.service_created = false;
+                account.managed_route = None;
+                account.service_access = None;
             }
             account.mode = mode;
             if let Some(transit) = transit {
@@ -2121,7 +2208,7 @@ fn edit_policy(state: &AppState, revision: u64, edit: Edit) -> Result<(), String
             let s = current
                 .services
                 .iter()
-                .find(|s| s.id == service && s.host_ids.contains(&host))
+                .find(|s| s.id == service && s.owner_host() == Some(host.as_str()))
                 .ok_or("unknown_service")?;
             let valid = s.actions.iter().any(|a| a.id == action)
                 || action == "$status" && s.control.status_probe.is_some()
@@ -3004,6 +3091,7 @@ enum Command {
         record: Option<String>,
     },
     TerminalLast {
+        login: Option<String>,
         host: String,
     },
     TerminalRead {
@@ -3109,24 +3197,35 @@ enum Command {
     },
     ForwardStart {
         id: String,
+        login: Option<String>,
     },
     ForwardStop {
         id: String,
     },
     ServiceRun {
+        login: Option<String>,
         id: String,
         host: String,
         action: String,
     },
     ServiceConnect {
+        login: Option<String>,
         id: String,
         forward: String,
     },
+    ServiceOpenForward {
+        id: String,
+        forward: Option<String>,
+        login: Option<String>,
+    },
     ServiceOpenDirect {
+        login: Option<String>,
         id: String,
         host: String,
     },
     OpenService {
+        #[serde(default)]
+        vnc: bool,
         service: Option<String>,
         forward: Option<String>,
         browser: Option<crate::proxy_browser::Browser>,
@@ -3191,6 +3290,7 @@ pub(crate) fn dispatch(
             | Command::RelayAs { .. }
             | Command::ServiceRun { .. }
             | Command::ServiceConnect { .. }
+            | Command::ServiceOpenForward { .. }
             | Command::ServiceOpenDirect { .. }
             | Command::OpenService { .. }
             | Command::Exec { .. }
@@ -3792,12 +3892,13 @@ fn run(state: &AppState, owner: &str, cmd: Command) -> Result<Value, String> {
                 if tab.is_none() && owned.is_none() {
                     return None;
                 }
-                if s.local {
+                let login_id = if s.local {
                     let shared = state.terminals.local_reader(&s.id).as_deref() == Some(owner);
                     if !shared && owned.is_none() && (s.agent_name.is_some() ||
                          agent.local_mode(Capability::TerminalAttach) == Mode::Deny || !s.active()) {
                         return None;
                     }
+                    None
                 } else {
                     let h = hosts.iter().find(|h| h.id == s.host_id && managed(&cfg, h))?;
                     if !requests.can_disclose(owner, agent, h) && owned.is_none() {
@@ -3809,10 +3910,11 @@ fn run(state: &AppState, owner: &str, cmd: Command) -> Result<Value, String> {
                         && agent.ssh_mode_for(&endpoint, Capability::TerminalAttach) == Mode::Deny {
                         return None;
                     }
-                }
+                    Some(endpoint.login_id())
+                };
                 let operation = owned.as_ref().and_then(|(_, client)| client.strip_prefix("agent:"));
                 Some(json!({"sessionId":s.id,"hostId":s.host_id,"hostName":s.host_name,"label":s.label,
-                    "tab":tab,"pane":pane,"phase":s.phase,"local":s.local,"operationId":operation,
+                    "tab":tab,"pane":pane,"phase":s.phase,"local":s.local,"loginId":login_id,"operationId":operation,
                     "agentAttached":owned.is_some()}))
             }).collect::<Vec<_>>();
             Ok(json!({"status":"ok","items":items}))
@@ -3894,6 +3996,11 @@ fn run(state: &AppState, owner: &str, cmd: Command) -> Result<Value, String> {
                         .then_some(id);
                     }
                     let h = hosts.iter().find(|h| h.id == host && managed(&cfg, h))?;
+                    let login = login.or_else(|| {
+                        agent
+                            .managed_policy()
+                            .then(|| crate::model::primary_login_id(&host))
+                    });
                     let target = remote::Target::DesktopCommand {
                         host,
                         block: None,
@@ -4003,14 +4110,17 @@ fn run(state: &AppState, owner: &str, cmd: Command) -> Result<Value, String> {
             }
             remote::request(&mut requests, owner, &cfg, &hosts, target)
         }
-        Command::TerminalLast { host } => {
+        Command::TerminalLast { host, login } => {
             let h = hosts
                 .iter()
-                .find(|h| h.id == host && managed(&cfg, h))
+                .find(|h| {
+                    h.id == host && managed(&cfg, h) && agent.host_visibility(h) != Mode::Deny
+                })
                 .ok_or("denied")?;
+            let route = agent.preview_login_route(&hosts, h, login.as_deref())?;
             let block = state
                 .terminals
-                .last_command(&host, &read_route(&hosts, h)?, owner)
+                .last_command(&host, &crate::service_control::identity(&route), owner)
                 .map(|r| r.block);
             remote::request(
                 &mut requests,
@@ -4021,7 +4131,7 @@ fn run(state: &AppState, owner: &str, cmd: Command) -> Result<Value, String> {
                     host,
                     block,
                     history: None,
-                    login: None,
+                    login,
                 },
             )
         }
@@ -4413,10 +4523,15 @@ fn run(state: &AppState, owner: &str, cmd: Command) -> Result<Value, String> {
                 rename_to,
             },
         ),
-        Command::ForwardStart { id } => {
-            remote::start_forward(&mut requests, owner, &cfg, &hosts, id)
+        Command::ForwardStart { id, login } => {
+            remote::start_forward(&mut requests, owner, &cfg, &hosts, id, login)
         }
-        Command::ServiceRun { id, host, action } => remote::request(
+        Command::ServiceRun {
+            id,
+            host,
+            action,
+            login,
+        } => remote::request(
             &mut requests,
             owner,
             &cfg,
@@ -4425,10 +4540,11 @@ fn run(state: &AppState, owner: &str, cmd: Command) -> Result<Value, String> {
                 id,
                 host,
                 action,
+                login,
                 via: None,
             },
         ),
-        Command::ServiceConnect { id, forward } => {
+        Command::ServiceConnect { id, forward, login } => {
             let host = cfg
                 .rules
                 .iter()
@@ -4446,20 +4562,35 @@ fn run(state: &AppState, owner: &str, cmd: Command) -> Result<Value, String> {
                     host,
                     action: "$connect".into(),
                     via: Some(forward),
+                    login,
                 },
             )
         }
-        Command::ServiceOpenDirect { id, host } => remote::request(
+        Command::ServiceOpenForward { id, forward, login } => {
+            let target = remote::open_service::select_start(
+                state,
+                &cfg,
+                &hosts,
+                agent,
+                id,
+                forward,
+                login,
+                |host| requests.can_disclose(owner, agent, host),
+            )?;
+            remote::request(&mut requests, owner, &cfg, &hosts, target)
+        }
+        Command::ServiceOpenDirect { id, host, login } => remote::request(
             &mut requests,
             owner,
             &cfg,
             &hosts,
-            remote::Target::DirectService { id, host },
+            remote::Target::DirectService { id, host, login },
         ),
         Command::OpenService {
             service,
             forward,
             browser,
+            vnc,
         } => {
             let target = remote::open_service::select(
                 state,
@@ -4469,6 +4600,7 @@ fn run(state: &AppState, owner: &str, cmd: Command) -> Result<Value, String> {
                 service.as_deref(),
                 forward.as_deref(),
                 browser,
+                vnc,
                 |host| requests.can_disclose(owner, agent, host),
             )?;
             remote::request(&mut requests, owner, &cfg, &hosts, target)
@@ -4543,9 +4675,12 @@ fn run(state: &AppState, owner: &str, cmd: Command) -> Result<Value, String> {
                         .find(|h| h.id == id && managed(&cfg, h) && can_disclose(h))
                         .ok_or("denied")?;
                     let account = agent.resolve_login(h, login.as_deref())?;
+                    if agent.full_ssh(&account) {
+                        read_agent_route(agent, &hosts, &account)?;
+                    }
                     Some(json!({
                         "host": h.id, "login": {"id": account.login_id(), "user": account.user},
-                        "preset": agent.ssh_preset_for(h),
+                        "preset": agent.ssh_preset_for(&account), "fullyManaged":agent.full_ssh(&account),
                         "modes": SSH_CAPS.map(|cap| (cap, agent.ssh_mode_for(&account, cap))).into_iter().collect::<BTreeMap<_, _>>(),
                         "sources": SSH_CAPS.map(|cap| (cap, agent.operation_source(&account,cap))).into_iter().collect::<BTreeMap<_, _>>(),
                         "fixedCommands": agent.effective_fixed_commands(&account),
@@ -4569,7 +4704,7 @@ fn run(state: &AppState, owner: &str, cmd: Command) -> Result<Value, String> {
                 json!(permissions::Inventory::CanvasInventory.mode(agent));
             Ok(json!({
                 "status":"ok","protocol":4,"name":agent.name,
-                "softwarePreset":agent.software_preset.or(agent.preset),
+                "defaultPreset":agent.default_preset(), "softwarePreset":agent.software_preset.or(agent.preset),
                 "sshPreset":agent.ssh_preset.or(agent.preset),
                 "software":software, "sshDefaults":defaults(&SSH_CAPS),
                 "sshPolicyScope":if agent.unified_ssh {"allHosts"}else{"perHost"},
@@ -4582,14 +4717,17 @@ fn run(state: &AppState, owner: &str, cmd: Command) -> Result<Value, String> {
             let visible: BTreeSet<_> = hosts
                 .iter()
                 .filter(|h| managed(&cfg, h) && can_disclose(h))
-                .map(|h| &h.id)
+                .map(|h| h.id.as_str())
                 .collect();
             let items: Vec<_> = match kind {
                 draft::Resource::Host => return permissions::host_list(&mut requests,owner,&cfg,&hosts,false).map(|mut value| { if expanded {value["policyChanged"]=json!(true);} value }),
-                draft::Resource::Service => cfg.services.iter()
-                    .filter(|s| !s.host_ids.is_empty() && s.host_ids.iter().all(|id|visible.contains(id)))
-                    .map(|s|json!({"id":s.id,"name":s.name,"hostIds":s.host_ids,"port":s.port,"icon":s.icon,"color":s.color,"directProtocol":s.direct_protocol,"forwardIds":s.rule_ids,"loginByHost":s.login_by_host,"executionEnabled":s.execution_enabled,"commandIds":s.actions.iter().map(|a|&a.id).collect::<Vec<_>>(),"checks":{"status":s.control.status_probe.is_some(),"health":s.control.health_probe.is_some(),"startActionId":s.control.start_action_id},"actions":s.actions.iter().map(|a|json!({"id":a.id,"label":a.label,"mode":a.mode})).collect::<Vec<_>>()})).collect(),
-                draft::Resource::Forward => cfg.rules.iter().filter(|r|visible.contains(&r.host_id))
+                draft::Resource::Service => cfg.services.iter().filter_map(|s| {
+                    let host = s.owner_host()?;
+                    if !visible.contains(host) { return None; }
+                    let protocol = crate::service::direct_protocol(s, &cfg.rules, host);
+                    Some(json!({"openProtocol":protocol,"openProtocolByHost":{(host):protocol},"id":s.id,"name":s.name,"hostId":host,"hostIds":[host],"port":s.port,"icon":s.icon,"color":s.color,"directProtocol":s.direct_protocol,"forwardIds":s.rule_ids,"loginId":s.login_by_host.get(host),"loginByHost":s.login_by_host,"executionEnabled":s.execution_enabled,"commandIds":s.actions.iter().map(|a|&a.id).collect::<Vec<_>>(),"checks":{"status":s.control.status_probe.is_some(),"health":s.control.health_probe.is_some(),"startActionId":s.control.start_action_id},"actions":s.actions.iter().map(|a|json!({"id":a.id,"label":a.label,"mode":a.mode})).collect::<Vec<_>>()}))
+                }).collect(),
+                draft::Resource::Forward => cfg.rules.iter().filter(|r|visible.contains(r.host_id.as_str()))
                     .map(|r|json!({
                         "id":r.id,"name":r.name,"hostId":r.host_id,"kind":r.kind,
                         "bindAddress":r.bind_address,"bindPort":r.bind_port,
@@ -4689,43 +4827,20 @@ fn run(state: &AppState, owner: &str, cmd: Command) -> Result<Value, String> {
                     })
             });
             if preview.get("desktopReview").is_some()
-                && (review_has_hidden_route
-                    || host.is_some_and(|h| !can_disclose(h))
-                    || plan
-                        .draft
-                        .shared_owners(&cfg)
-                        .iter()
-                        .any(|id| !hosts.iter().any(|h| &h.id == id && can_disclose(h))))
+                && (review_has_hidden_route || host.is_some_and(|h| !can_disclose(h)))
             {
                 preview.as_object_mut().unwrap().remove("desktopReview");
                 preview["reviewOnDesktop"] = json!(true);
             }
-            // A local definition may span SSH hosts the caller cannot inspect. The desktop
-            // still receives the full replacement review from the stored plan.
-            if preview["changes"]["service"]["previous"].is_object() {
-                let hidden = host.into_iter().any(|h| !can_disclose(h))
-                    || plan
-                        .draft
-                        .shared_owners(&cfg)
-                        .iter()
-                        .any(|id| !hosts.iter().any(|h| &h.id == id && can_disclose(h)));
-                if hidden {
-                    preview["changes"]["service"]
-                        .as_object_mut()
-                        .unwrap()
-                        .remove("previous");
-                    preview["changes"]["service"]["previousOnDesktop"] = json!(true);
-                }
+            if preview["changes"]["service"]["previous"].is_object()
+                && host.is_some_and(|h| !can_disclose(h))
+            {
+                preview["changes"]["service"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("previous");
+                preview["changes"]["service"]["previousOnDesktop"] = json!(true);
             }
-            preview["sharedHosts"] = Value::Array(
-                preview["sharedHosts"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|item| hosts.iter().any(|h| item["id"] == h.id && can_disclose(h)))
-                    .cloned()
-                    .collect(),
-            );
             let id = requests.insert(owner, Work::Plan(Box::new(plan)), false)?;
             Ok(json!({"status":"previewed","planId":id,"summary":preview,"result":result}))
         }
@@ -4820,14 +4935,9 @@ fn guarded_config_changes(
 }
 
 fn summary(c: &Config, hosts: &[Host], host: Option<&Host>, draft: &Draft) -> Value {
-    let related = draft.shared_owners(c);
-    let other_hosts: Vec<_> = hosts
-        .iter()
-        .filter(|h| related.contains(&h.id))
-        .map(|h| json!({"id":h.id,"name":h.name,"identity":identity(h)}))
-        .collect();
     let target=host.map(|h|json!({"id":h.id,"name":h.name,"address":h.address,"port":h.port,"user":h.default_login().ok().map(|l|l.user)}));
-    let mut summary = json!({"target":target,"changes":draft,"affected":draft.affected(c, hosts),"sharedHosts":other_hosts});
+    let mut summary =
+        json!({"target":target,"changes":draft,"affected":draft.affected(c),"sharedHosts":[]});
     let protocols = draft.protocol_changes(c);
     if protocols
         .as_object()
@@ -4869,7 +4979,7 @@ fn plan_base(c: &Config, hosts: &[Host], h: Option<&Host>, draft: &Draft, agent:
     let services: Vec<_> = c
         .services
         .iter()
-        .filter(|s| h.is_some_and(|h| s.host_ids.contains(&h.id)))
+        .filter(|s| h.is_some_and(|h| s.owner_host() == Some(h.id.as_str())))
         .collect();
     digest(&(h, rules, services))
 }
@@ -5033,6 +5143,26 @@ fn decide_locked(
     if let Work::HostList(list) = &e.work {
         let list = list.clone();
         let owner = e.owner.clone();
+        if let Some((review, target)) = list.service_review() {
+            let result = review.decide(
+                state,
+                &mut cfg,
+                requests,
+                &owner,
+                id,
+                target,
+                decision,
+                selected,
+                selected_accounts,
+            );
+            if result.as_ref().is_err_and(|error| error == "scope_changed") {
+                requests
+                    .entry(&owner, id)?
+                    .finish(json!({"status":"error","operationId":id,"code":"scope_changed"}));
+            }
+            enforce_policy(requests, &cfg, &state.configured_hosts(&cfg));
+            return result.map(|publish| (publish, Vec::new()));
+        }
         let added = permissions::decide_hosts(
             state,
             &mut cfg,

@@ -685,6 +685,9 @@ pub fn rule_uses_host(rule: &Rule, hosts: &[Host], id: &str) -> bool {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Config {
+    // Older workspaces inferred some service-to-forward links from a unique port.
+    #[serde(default)]
+    pub explicit_service_ownership: bool,
     #[serde(default, skip_serializing_if = "crate::app::agent::Policy::empty")]
     pub agent_access: crate::app::agent::Policy,
     #[serde(default)]
@@ -717,6 +720,7 @@ pub struct HostMetadata {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            explicit_service_ownership: true,
             agent_access: Default::default(),
             services: Vec::new(),
             login_credentials: Default::default(),

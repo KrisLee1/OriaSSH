@@ -49,7 +49,25 @@ pub enum DirectProtocol {
     Rediss,
 }
 
+impl From<ServiceProtocol> for DirectProtocol {
+    fn from(protocol: ServiceProtocol) -> Self {
+        match protocol {
+            ServiceProtocol::Http => Self::Http,
+            ServiceProtocol::Https => Self::Https,
+            ServiceProtocol::Vnc => Self::Vnc,
+        }
+    }
+}
+
 impl DirectProtocol {
+    pub(crate) fn agent_client(self) -> &'static str {
+        if self == Self::Vnc {
+            "oriassh"
+        } else {
+            "systemDefault"
+        }
+    }
+
     fn scheme(self) -> &'static str {
         match self {
             DirectProtocol::Http => "http",
@@ -62,6 +80,146 @@ impl DirectProtocol {
             DirectProtocol::Rediss => "rediss",
         }
     }
+}
+
+// Keep Agent and proxy launches consistent with the service card's directProtocol().
+pub(crate) fn direct_protocol(
+    service: &crate::commands::Service,
+    rules: &[Rule],
+    host_id: &str,
+) -> Option<DirectProtocol> {
+    use DirectProtocol::*;
+    if let Some(protocol) = service.direct_protocol {
+        return Some(protocol);
+    }
+    let mut linked = rules
+        .iter()
+        .filter(|r| {
+            r.host_id == host_id && r.kind != ForwardKind::D && service.rule_ids.contains(&r.id)
+        })
+        .filter_map(|r| r.service_protocol);
+    if let Some(first) = linked.next() {
+        if linked.all(|protocol| protocol == first) {
+            return Some(first.into());
+        }
+    }
+    let icon = match &service.icon {
+        Some(crate::model::RuleIcon::Builtin(value)) => value.as_str(),
+        _ => "",
+    };
+    let category = service.category.as_deref().unwrap_or_else(|| {
+        let presets = crate::service_templates::catalog::all();
+        if let Some(preset) = presets
+            .iter()
+            .find(|p| p.name.eq_ignore_ascii_case(service.name.trim()))
+        {
+            return &preset.category;
+        }
+        let mut categories = presets
+            .iter()
+            .filter(|p| p.icon == icon)
+            .map(|p| p.category.as_str());
+        categories
+            .next()
+            .filter(|first| categories.all(|category| category == *first))
+            .unwrap_or("other")
+    });
+    let identity = format!("{} {}", service.name, icon).to_ascii_lowercase();
+    let matches = |names: &[&str]| {
+        identity
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|word| names.contains(&word))
+    };
+    if category == "desktop" || matches(&["vnc"]) || identity.contains("tigervnc") {
+        return Some(Vnc);
+    }
+    for (names, protocol) in [
+        (&["postgres", "postgresql"][..], Postgresql),
+        (&["mysql", "mariadb"][..], Mysql),
+        (&["mongo", "mongodb"][..], Mongodb),
+        (&["redis", "valkey"][..], Redis),
+    ] {
+        if matches(names) {
+            return Some(protocol);
+        }
+    }
+    if matches!(category, "databases" | "caches") {
+        match service.port {
+            Some(5432) => return Some(Postgresql),
+            Some(3306) => return Some(Mysql),
+            Some(27017) => return Some(Mongodb),
+            Some(6379) => return Some(Redis),
+            _ if !matches(&["elasticsearch"]) => return None,
+            _ => {}
+        }
+    }
+    if matches!(service.port, Some(443 | 8443)) {
+        return Some(Https);
+    }
+    (matches!(
+        category,
+        "web" | "development" | "inference" | "observability" | "storage" | "other"
+    ) || matches(&["elasticsearch"]))
+    .then_some(Http)
+}
+
+pub(crate) fn open_registered_url(app: &tauri::AppHandle, url: &str) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        // The detached shell launcher only reports whether /usr/bin/open spawned.
+        // Wait for Launch Services to accept or reject the URL.
+        let _ = app;
+        let result = std::process::Command::new("/usr/bin/open")
+            .arg(url)
+            .output()
+            .map_err(|error| error.to_string())?;
+        if result.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&result.stderr).trim().into())
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        use tauri_plugin_shell::ShellExt;
+        #[cfg(windows)]
+        {
+            let (scheme, _) = url.split_once(':').ok_or("missing URL scheme")?;
+            let scheme = windows::core::HSTRING::from(scheme);
+            windows_protocol_handler(windows::core::PCWSTR(scheme.as_ptr()))
+                .map_err(|error| error.to_string())?;
+        }
+        #[allow(deprecated)]
+        app.shell().open(url, None).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn windows_protocol_handler(scheme: windows::core::PCWSTR) -> windows::core::Result<()> {
+    use windows::Win32::{
+        Foundation::ERROR_NO_ASSOCIATION,
+        UI::Shell::{
+            AssocQueryStringW, ASSOCF_IS_PROTOCOL, ASSOCSTR_COMMAND, ASSOCSTR_DDECOMMAND,
+            ASSOCSTR_DELEGATEEXECUTE, ASSOCSTR_DROPTARGET,
+        },
+    };
+    // A bare URL Protocol marker resolves to its own ProgID even with no
+    // handler. Check the resolved verb, including COM-based packaged handlers.
+    for field in [
+        ASSOCSTR_COMMAND,
+        ASSOCSTR_DELEGATEEXECUTE,
+        ASSOCSTR_DROPTARGET,
+        ASSOCSTR_DDECOMMAND,
+    ] {
+        let mut length = 0;
+        if unsafe { AssocQueryStringW(ASSOCF_IS_PROTOCOL, field, scheme, None, None, &mut length) }
+            .is_ok()
+            && length > 1
+        {
+            return Ok(());
+        }
+    }
+    Err(ERROR_NO_ASSOCIATION.to_hresult().into())
 }
 
 pub fn host_service_url(
@@ -77,26 +235,21 @@ pub fn host_service_url(
 }
 
 pub fn service_url(rule: &Rule, host: &Host, runtime: &Runtime) -> Result<String, String> {
-    let protocol = match rule
+    let protocol = rule
         .service_protocol
         .ok_or(crate::native_message::plain("serviceProtocol"))?
-    {
-        ServiceProtocol::Http => DirectProtocol::Http,
-        ServiceProtocol::Https => DirectProtocol::Https,
-        ServiceProtocol::Vnc => DirectProtocol::Vnc,
-    };
+        .into();
     forwarded_url(rule, host, runtime, protocol)
 }
 
 pub fn linked_service_url(
-    services: &[crate::commands::Service],
     service: &crate::commands::Service,
     rule: &Rule,
     host: &Host,
     runtime: &Runtime,
     protocol: DirectProtocol,
 ) -> Result<String, String> {
-    if !linked_service_matches(services, service, rule, host)
+    if !linked_service_matches(service, rule, host)
         || service
             .direct_protocol
             .is_some_and(|saved| saved != protocol)
@@ -107,12 +260,24 @@ pub fn linked_service_url(
 }
 
 pub(crate) fn linked_service_matches(
+    service: &crate::commands::Service,
+    rule: &Rule,
+    host: &Host,
+) -> bool {
+    rule.kind == ForwardKind::L
+        && rule.host_id == host.id
+        && service.owner_host() == Some(host.id.as_str())
+        && service.rule_ids.contains(&rule.id)
+}
+
+// Used only to recover links in configurations written before service cards owned their L rules.
+pub(crate) fn legacy_linked_service_matches(
     services: &[crate::commands::Service],
     service: &crate::commands::Service,
     rule: &Rule,
     host: &Host,
 ) -> bool {
-    if rule.kind != ForwardKind::L || !service.host_ids.contains(&rule.host_id) {
+    if rule.kind != ForwardKind::L || service.owner_host() != Some(rule.host_id.as_str()) {
         return false;
     }
     if service.rule_ids.contains(&rule.id) {
@@ -126,7 +291,7 @@ pub(crate) fn linked_service_matches(
         && service.port == Some(rule.target_port)
         && !services.iter().any(|other| {
             other.id != service.id
-                && other.host_ids.contains(&rule.host_id)
+                && other.owner_host() == Some(rule.host_id.as_str())
                 && (other.rule_ids.contains(&rule.id) || other.port == service.port)
         })
 }
@@ -222,6 +387,71 @@ mod tests {
         )
     }
     #[test]
+    fn service_open_and_proxy_browser_use_the_card_protocol_for_each_host() {
+        use DirectProtocol::*;
+        let (mut rule, _, _) = fixture();
+        rule.host_id = "target".into();
+        rule.kind = ForwardKind::D;
+        let mut fixed = rule.clone();
+        fixed.id = "fixed".into();
+        fixed.kind = ForwardKind::L;
+        fixed.service_protocol = Some(ServiceProtocol::Https);
+        let mut service: crate::commands::Service = serde_json::from_value(serde_json::json!({
+            "id":"service","name":"custom","revision":"v1","hostIds":["target"],"actions":[],
+            "ruleIds":[rule.id,fixed.id],"noLocalEnvironment":true
+        }))
+        .unwrap();
+        for (name, category, port, expected) in [
+            ("custom", "web", 80, Some(Http)),
+            ("custom", "web", 8443, Some(Https)),
+            ("custom", "desktop", 5999, Some(Vnc)),
+            ("custom", "databases", 5432, Some(Postgresql)),
+            ("MariaDB", "other", 13306, Some(Mysql)),
+            ("Mongo", "other", 27018, Some(Mongodb)),
+            ("Valkey", "other", 6380, Some(Redis)),
+            ("Elasticsearch", "databases", 9200, Some(Http)),
+            ("custom", "containers", 2375, None),
+            ("custom", "caches", 1234, None),
+        ] {
+            service.name = name.into();
+            service.category = Some(category.into());
+            service.port = Some(port);
+            assert_eq!(
+                direct_protocol(&service, std::slice::from_ref(&rule), "target"),
+                expected,
+                "{name} {port}"
+            );
+            let proxy_url = crate::proxy_browser::service_url(&rule, &service, &[]);
+            match expected {
+                Some(protocol @ (Http | Https)) => assert_eq!(
+                    proxy_url.unwrap(),
+                    format!("{}://127.0.0.1:{port}/", protocol.scheme())
+                ),
+                _ => assert_eq!(proxy_url.unwrap_err(), "serviceProxyWebOnly"),
+            }
+        }
+        service.name = "custom".into();
+        service.category = Some("desktop".into());
+        assert_eq!(
+            direct_protocol(&service, std::slice::from_ref(&fixed), "target"),
+            Some(Https)
+        );
+        assert_eq!(
+            direct_protocol(&service, std::slice::from_ref(&fixed), "other"),
+            Some(Vnc)
+        );
+        assert_eq!(
+            crate::proxy_browser::service_url(&rule, &service, std::slice::from_ref(&fixed))
+                .unwrap(),
+            "https://127.0.0.1:1234/"
+        );
+        service.direct_protocol = Some(Rediss);
+        assert_eq!(direct_protocol(&service, &[fixed], "target"), Some(Rediss));
+        assert_eq!(Rediss.agent_client(), "systemDefault");
+        assert_eq!(Vnc.agent_client(), "oriassh");
+    }
+
+    #[test]
     fn schemes_and_local_listeners_use_the_forwarded_port() {
         let (mut rule, host, runtime) = fixture();
         assert_eq!(
@@ -267,7 +497,8 @@ mod tests {
     }
     #[test]
     fn linked_service_uses_its_live_local_listener_with_the_inferred_protocol() {
-        let (mut rule, host, mut rt) = fixture();
+        let (mut rule, mut host, mut rt) = fixture();
+        host.id = "remote".into();
         rule.service_protocol = None;
         rule.host_id = "remote".into();
         let profile: crate::commands::Service = serde_json::from_value(serde_json::json!({
@@ -277,14 +508,7 @@ mod tests {
         .unwrap();
         rt.bound_port = Some(50881);
         let open = |rule: &Rule, rt: &Runtime| {
-            linked_service_url(
-                std::slice::from_ref(&profile),
-                &profile,
-                rule,
-                &host,
-                rt,
-                DirectProtocol::Http,
-            )
+            linked_service_url(&profile, rule, &host, rt, DirectProtocol::Http)
         };
         assert_eq!(open(&rule, &rt).unwrap(), "http://127.0.0.1:50881/");
         rt.configuration_changed = true;
@@ -297,18 +521,21 @@ mod tests {
         rule.target_host = "127.0.0.1".into();
         rule.id = "legacy".into();
         rt.rule_id.clone_from(&rule.id);
-        assert_eq!(open(&rule, &rt).unwrap(), "http://127.0.0.1:50881/");
+        assert!(open(&rule, &rt).is_err());
+        assert!(legacy_linked_service_matches(
+            std::slice::from_ref(&profile),
+            &profile,
+            &rule,
+            &host
+        ));
         let mut other = profile.clone();
         other.id = "second-service".into();
-        assert!(linked_service_url(
+        assert!(!legacy_linked_service_matches(
             &[profile.clone(), other],
             &profile,
             &rule,
-            &host,
-            &rt,
-            DirectProtocol::Http
-        )
-        .is_err());
+            &host
+        ));
     }
     #[test]
     fn remote_listener_is_explicit_and_dynamic_has_no_service_endpoint() {

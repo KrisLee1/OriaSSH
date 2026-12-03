@@ -1,4 +1,5 @@
 // Run after pnpm build. Both CLI profiles and the desktop workspace live in a temporary directory.
+import { framebuffer } from "./vnc-workspace-rfb.mjs";
 import { catalogDemo } from "./agent-cli-catalog.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -44,7 +45,9 @@ const catalog = observerOnly || process.argv.includes("--catalog-demo");
 let healthPort, interrupted, shellFixture, shellPort, observedSession, desktopHistorySession;
 const permissions = process.argv.includes("--permissions");
 const layeredPermissions = process.argv.includes("--layered-permissions");
-const runtime = layeredPermissions || demo || (catalog && !observerOnly) || process.argv.includes("--runtime");
+const serviceOpen = process.argv.includes("--service-open");
+let savedDesktop;
+const runtime = serviceOpen || layeredPermissions || demo || (catalog && !observerOnly) || process.argv.includes("--runtime");
 const layeredProfile = "Layered-Policy-QA";
 const devHost = "layered-dev";
 const prodHost = "layered-prod";
@@ -235,6 +238,46 @@ const waitFeature = (id) =>
   invoke("operator", ["operation", "wait", id], "completed").result;
 async function stage(name) {
   switch (name) {
+    case "serviceOpenRequest": {
+      const inventory = invoke("default", ["--agent", "Service Open QA", "config", "list"], "ok");
+      const host = inventory.hosts.find(item => item.name === "QA desktop");
+      assert.ok(host);
+      const service = inventory.services.find(item => item.name === "QA VNC" && item.hostId === host.id);
+      assert.ok(service);
+      const routes = inventory.forwards.filter(item => item.hostId === host.id && service.startForwardIds.includes(item.id));
+      assert.equal(routes.length, 1);
+      const call = ["--agent", "Service Open QA", "service", "open", service.id, "--via", routes[0].id, "--start-forward"];
+      const receipt = invoke("default", call, "waiting_for_approval");
+      runtimeId = receipt.operationId;
+      return { id: runtimeId };
+    }
+    case "serviceOpenResult": {
+      const call = (args, status) => invoke("default", ["--agent", "Service Open QA", ...args], status);
+      const opened = call(["operation", "wait", runtimeId], "completed");
+      assert.equal(opened.result.client, "oriassh");
+      assert.equal(opened.result.protocol, "vnc");
+      assert.equal(opened.result.serviceId, "qa-viewer");
+      const listening = call(["forward", "status", "qa-vnc-rule"], "ok");
+      assert.equal(listening.phase, "listening");
+      cascadePort = listening.port;
+      assert.equal(opened.result.url, "vnc://127.0.0.1:" + listening.port + "/");
+      const repeated = call(["service", "open", "qa-viewer", "--start-forward"], "completed");
+      assert.equal(repeated.result.url, opened.result.url);
+      assert.equal(repeated.result.client, "oriassh");
+      return {};
+    }
+    case "serviceOpenFrame":
+      return { ready: savedDesktop.peers.some(peer => peer.ready) };
+    case "serviceOpenDeleted": {
+      const inventory = invoke("default", ["--agent", "Service Open QA", "config", "list"], "ok");
+      assert.ok(!inventory.services.some(s => s.id === "qa-viewer"));
+      assert.ok(!inventory.forwards.some(r => r.id === "qa-vnc-rule"));
+      const listener = (await import("node:net")).createServer();
+      listener.listen(cascadePort, "127.0.0.1");
+      await once(listener, "listening");
+      await new Promise(resolve => listener.close(resolve));
+      return {};
+    }
     case "layeredFixture":
       fs.mkdirSync(layeredDownloads);
       fs.mkdirSync(layeredLocalDirectory);
@@ -1955,7 +1998,7 @@ const server = http.createServer(async (req, res) => {
       throw Error(error);
     }
     const result = await stage(name);
-    console.log(name);
+    if (name !== "serviceOpenFrame") console.log(name);
     res.end(JSON.stringify(result));
     if (name === "complete") completedStages = true;
   } catch (error) {
@@ -2037,6 +2080,23 @@ try {
     draft.forward.targetPort = server.address().port;
     draft.forward.targetHost = "127.0.0.1";
   }
+  if (serviceOpen) {
+    savedDesktop = await framebuffer();
+    fs.mkdirSync(profile, { recursive: true });
+    fs.writeFileSync(path.join(profile, "connections.json"), JSON.stringify({
+      agentAccess: { enabled: true, direct_access: true, revision: 0, agents: {} },
+      hosts: [{ id: "qa-host", name: "QA desktop", address: "127.0.0.1", port: draft.host.port,
+        user: "tester", identityFiles: [], source: "manual", diagnostics: [], authMethod: "password",
+        tags: [], hidden: false, identitiesOnly: false, fieldSources: {}, configuredForwards: [],
+        connection: { connectTimeoutSecs: 15, keepaliveIntervalSecs: 15, keepaliveMax: 3 } }],
+      rules: [{ id: "qa-vnc-rule", name: "QA local viewer", hostId: "qa-host", kind: "L", bindAddress: "127.0.0.1", bindPort: 0,
+        targetHost: "127.0.0.1", targetPort: savedDesktop.port, noRemoteCommand: true, remoteCommand: "", background: true,
+        autoConnect: false, repeatCommandOnReconnect: false, reconnect: { enabled:false, maxAttempts:1, initialDelaySecs:1, maxDelaySecs:1 } }],
+      services: [{ id: "qa-viewer", name: "QA VNC", hostIds: ["qa-host"], ruleIds:["qa-vnc-rule"],
+        port: savedDesktop.port, directProtocol: "vnc", revision:"1", noLocalEnvironment:true, actions:[] }],
+      trustedKeys: {}, hostSnapshots: {}, hiddenHosts: [], closeToTray: false, hostMetadata: {}, sourceFiles: [], autoSyncHosts: false,
+    }));
+  }
   if (catalog) {
     execFileSync("cargo",["build","--offline","--locked","--manifest-path","src-tauri/Cargo.toml","--example","terminal_fixture"]);
     const shellBinary = fixtureBinary(path.join(debug, "examples", "terminal_fixture" + executable));
@@ -2054,6 +2114,7 @@ try {
       JSON.stringify(transfers) +
       "; const catalogQA=" + JSON.stringify(catalog) +
       "; const activityDemo=" + JSON.stringify(demo) +
+      "; const serviceOpenQA=" + JSON.stringify(serviceOpen) +
       "; const runtimeQA=" +
       JSON.stringify(runtime) +
       "; const permissionsQA=" +
@@ -2147,6 +2208,7 @@ try {
   }
   await Promise.all([...sftpServers, ...(fixture ? [fixture] : [])].map(stopFixture));
   await terminate(shellFixture);
+  savedDesktop?.close();
   server.close();
   await fs.promises.rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 });
 }

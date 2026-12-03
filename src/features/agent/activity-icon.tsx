@@ -2,7 +2,7 @@ import type { Snapshot } from "@/types";
 import { HostIcon } from "@/features/hosts/host-icon";
 import { ConnectionIcon } from "@/features/tunnels/connection-icon";
 import { localForwardServiceIds } from "@/features/tunnels/canvas-creation";
-import { serviceHostIds } from "@/features/commands/service-target";
+import { serviceHostId } from "@/features/commands/service-target";
 
 export type ActivityTarget = {
   kind: "host" | "service" | "forward";
@@ -37,7 +37,7 @@ export function activityResourceIcon(
     rule.kind === "L" && workspace.hosts.find((h) => h.id === rule.hostId);
   if (host) {
     const eligible = services.filter((service) =>
-      serviceHostIds(service, workspace).includes(host.id),
+      serviceHostId(service, workspace) === host.id,
     );
     const linked = localForwardServiceIds(host, [rule], eligible).get(rule.id);
     const service = eligible.find((s) => s.id === linked);

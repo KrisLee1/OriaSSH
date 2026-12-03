@@ -645,7 +645,10 @@ impl Draft {
                     if c.rules.iter().any(|r| &r.host_id == host) {
                         v.push(Capability::Forward)
                     }
-                    if c.services.iter().any(|s| s.host_ids.contains(host)) {
+                    if c.services
+                        .iter()
+                        .any(|s| s.owner_host() == Some(host.as_str()))
+                    {
                         v.push(Capability::Service)
                     }
                 }
@@ -665,30 +668,6 @@ impl Draft {
                 })
         })
     }
-    // An edit to a shared service affects its other owners even when submitted from one host.
-    pub(super) fn shared_owners(&self, c: &Config) -> BTreeSet<String> {
-        let Some(host) = &self.host_id else {
-            return BTreeSet::new();
-        };
-        let service_id = self.service.as_ref().and_then(|s| s.id.as_ref());
-        c.services
-            .iter()
-            .filter(|s| {
-                s.host_ids.contains(host)
-                    && (service_id == Some(&s.id)
-                        || match &self.forward {
-                            Some(ForwardEdit::Services { id, service_ids }) => {
-                                service_ids.contains(&s.id) != s.rule_ids.contains(id)
-                            }
-                            Some(ForwardEdit::Route(route)) if route.kind == ForwardKind::D => {
-                                route.service_id.as_ref() == Some(&s.id)
-                            }
-                            _ => false,
-                        })
-            })
-            .flat_map(|s| s.host_ids.iter().filter(|h| *h != host).cloned())
-            .collect()
-    }
     pub(super) fn deleted_service(&self) -> Option<&str> {
         self.delete
             .as_ref()
@@ -696,16 +675,13 @@ impl Draft {
             .map(|d| d.id.as_str())
     }
 
-    pub(super) fn affected(&self, c: &Config, hosts: &[Host]) -> Value {
+    pub(super) fn affected(&self, c: &Config) -> Value {
         let Some(del) = &self.delete else {
             return Value::Null;
         };
         if let Some(id) = self.deleted_service() {
-            let impact = super::super::command_api::ServiceDeletionImpact::collect(
-                c,
-                hosts,
-                &BTreeSet::from([id]),
-            );
+            let impact =
+                super::super::command_api::ServiceDeletionImpact::collect(c, &BTreeSet::from([id]));
             let deleted = c
                 .services
                 .iter()
@@ -736,7 +712,7 @@ impl Draft {
             .services
             .iter()
             .filter(|s| {
-                s.host_ids.iter().any(|id| id == host)
+                s.owner_host() == Some(host)
                     && match del.kind {
                         Resource::Host => true,
                         Resource::Service => s.id == del.id,
@@ -940,9 +916,8 @@ impl Draft {
                 }
                 Resource::Service => {
                     let selected = BTreeSet::from([removal.id.as_str()]);
-                    let impact = super::super::command_api::ServiceDeletionImpact::collect(
-                        c, hosts, &selected,
-                    );
+                    let impact =
+                        super::super::command_api::ServiceDeletionImpact::collect(c, &selected);
                     let removed = impact
                         .remove(state, c, &selected)
                         .map_err(|_| "resource_in_use")?;
@@ -956,7 +931,8 @@ impl Draft {
                         .ok_or("denied")?;
                     if c.services.iter().any(|s| {
                         s.rule_ids.contains(&rule.id)
-                            && (s.host_ids != [host.id.clone()] || service_busy(state, &s.id))
+                            && (s.owner_host() != Some(host.id.as_str())
+                                || service_busy(state, &s.id))
                     }) {
                         return Err("resource_in_use".into());
                     }
@@ -999,7 +975,7 @@ impl Draft {
                 let old = c
                     .services
                     .iter()
-                    .find(|s| &s.id == id && s.host_ids.contains(&host.id))
+                    .find(|s| &s.id == id && s.owner_host() == Some(host.id.as_str()))
                     .ok_or("denied")?;
                 if f.template.is_some() && f.port.is_some() && f.port != old.port {
                     return Err("template_preserves_port".into());
@@ -1144,7 +1120,7 @@ impl Draft {
                 if !c
                     .services
                     .iter()
-                    .any(|s| s.id == *sid && s.host_ids.contains(&host.id))
+                    .any(|s| s.id == *sid && s.owner_host() == Some(host.id.as_str()))
                 {
                     return Err("denied".into());
                 }
@@ -1154,7 +1130,7 @@ impl Draft {
                 let linked = service.rule_ids.contains(id);
                 let keep = selected.contains(&service.id);
                 if linked || keep {
-                    if !service.host_ids.contains(&host.id) {
+                    if service.owner_host() != Some(host.id.as_str()) {
                         return Err("denied".into());
                     }
                     if linked != keep && service_busy(state, &service.id) {
@@ -1251,7 +1227,7 @@ impl Draft {
                     let service = c
                         .services
                         .iter_mut()
-                        .find(|s| s.id == sid && s.host_ids.contains(&host.id))
+                        .find(|s| s.id == sid && s.owner_host() == Some(host.id.as_str()))
                         .ok_or("denied")?;
                     if !service.rule_ids.contains(id) {
                         if service_busy(state, sid) {
@@ -1270,7 +1246,15 @@ impl Draft {
                 {
                     return Err("service_link_conflict".into());
                 }
-                if let Some(sid) = requested.or(first.as_deref()) {
+                let owner = requested.or(first.as_deref());
+                let existing_local = f.id.is_some()
+                    && c.rules
+                        .iter()
+                        .any(|saved| saved.id == *id && saved.kind == ForwardKind::L);
+                if rule.kind == ForwardKind::L && owner.is_none() && !existing_local {
+                    return Err("forward_service_required".into());
+                }
+                if let Some(sid) = owner {
                     let s = owned_service(c, &host.id, sid)?;
                     let port = s.port.ok_or("service_port_required")?;
                     if service_busy(state, sid)
@@ -1314,7 +1298,7 @@ fn set_forward_protocol(rule: &mut Rule, protocol: Option<ServiceProtocol>) -> R
 fn owned_service<'a>(c: &'a Config, host: &str, id: &str) -> Result<&'a Service, String> {
     c.services
         .iter()
-        .find(|s| s.id == id && s.host_ids.len() == 1 && s.host_ids[0] == host)
+        .find(|s| s.id == id && s.owner_host() == Some(host))
         .ok_or_else(|| "denied".into())
 }
 fn service_busy(state: &AppState, id: &str) -> bool {

@@ -730,32 +730,19 @@ export function TerminalWorkspaceProvider({
   );
   useEffect(() => {
     if (busy || draft || closing || commandClose || trust) return;
-    const failed = sessions.find(
-      (session) =>
-        !closingIds.current.has(session.id) &&
-        automaticAuthRequests.current.has(session.requestId) &&
-        !promptedSessions.current.has(session.id) &&
-        session.clientId === clientId &&
-        terminalNeedsCredentials(session, data.hosts) &&
-        (!session.serviceId ||
-          (!!unsubmittedPreset(session, data.services || []) &&
-            unsubmittedPreset(session, data.services || [])?.service
-              .revision ===
-              automaticAuthRequests.current.get(session.requestId) &&
-            ((!session.ruleId &&
-              (
-                unsubmittedPreset(session, data.services || [])?.service
-                  .hostIds || []
-              ).includes(session.hostId)) ||
-              data.rules.some(
-                (r) => r.id === session.ruleId && r.hostId === session.hostId,
-              )))),
-    );
+    const failed = sessions.find((session) => {
+      if (closingIds.current.has(session.id) || !automaticAuthRequests.current.has(session.requestId) ||
+          promptedSessions.current.has(session.id) || session.clientId !== clientId ||
+          !terminalNeedsCredentials(session, data.hosts)) return false;
+      if (!session.serviceId) return true;
+      const profile = unsubmittedPreset(session, data);
+      return !!profile && profile.service.revision === automaticAuthRequests.current.get(session.requestId);
+    });
     if (!failed) return;
     promptedSessions.current.add(failed.id);
     automaticAuthRequests.current.delete(failed.requestId);
     setSelected(failed.id);
-    const profile = unsubmittedPreset(failed, data.services || []);
+    const profile = unsubmittedPreset(failed, data);
     setDraft({
       hostId: failed.hostId,
       loginId: failed.loginId ?? undefined,
@@ -1041,10 +1028,7 @@ export function TerminalWorkspaceProvider({
                   const visible = activeTab === group.tab;
                   const active = expanded && selectedSession?.id === session.id;
                   const preview = drag.preview?.drop;
-                  const profile = unsubmittedPreset(
-                    session,
-                    data.services || [],
-                  );
+                  const profile = unsubmittedPreset(session, data);
                   const identity = {
                     busy: busy || pendingClose.has(session.id),
                     retryProfile: !!profile,

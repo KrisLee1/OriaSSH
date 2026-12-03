@@ -10,14 +10,14 @@ import {
   serviceForegroundSession,
 } from "./terminal-model";
 import type { TerminalSession, RemoteService } from "@/types";
-import { emptyHost } from "@/features/tunnels/rule-model";
+import { emptyHost, emptyRule } from "@/features/tunnels/rule-model";
 import i18n from "@/i18n";
 import { supportedLanguages } from "@/i18n-resources";
 describe("terminal input and lifecycle", () => {
   it("shares a service terminal between the host and its forwards without crossing hosts or clients", () => {
     const service = {
       id: "dsh",
-      hostIds: ["a", "b"],
+      hostIds: ["a"],
       actions: [
         { id: "start", kind: "start", mode: "terminal" },
         { id: "logs", kind: "logs", mode: "terminal" },
@@ -405,27 +405,29 @@ it("only offers a preset credential retry before exec was submitted", async () =
     actions: [{ id: "action", mode: "terminal" }],
   } as unknown as import("@/types").RemoteService;
   const session = {
+    hostId: "owner",
     serviceId: "service",
     ruleId: "rule",
     actionId: "action",
     error: "authentication",
     submitted: false,
   } as TerminalSession;
-  expect(unsubmittedPreset(session, [service])?.action.id).toBe("action");
+  const snapshot = (value = service) => ({ services: [value], rules: [{ ...emptyRule("owner"), id: "rule" }] });
+  expect(unsubmittedPreset(session, snapshot())?.action.id).toBe("action");
   expect(
-    unsubmittedPreset({ ...session, submitted: true }, [service]),
+    unsubmittedPreset({ ...session, submitted: true }, snapshot()),
   ).toBeUndefined();
   expect(
-    unsubmittedPreset({ ...session, error: "remoteUnknown" }, [service]),
+    unsubmittedPreset({ ...session, error: "remoteUnknown" }, snapshot()),
   ).toBeUndefined();
   expect(
-    unsubmittedPreset(session, [{ ...service, executionEnabled: false }]),
+    unsubmittedPreset(session, snapshot({ ...service, executionEnabled: false })),
   ).toBeUndefined();
   expect(
-    unsubmittedPreset(session, [{ ...service, ruleIds: [] }]),
+    unsubmittedPreset(session, snapshot({ ...service, ruleIds: [] })),
   ).toBeUndefined();
   expect(
-    unsubmittedPreset(session, [{ ...service, actions: [] }]),
+    unsubmittedPreset(session, snapshot({ ...service, actions: [] })),
   ).toBeUndefined();
 });
 

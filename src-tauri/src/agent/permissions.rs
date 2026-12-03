@@ -73,6 +73,13 @@ pub(super) struct AccountPolicy {
     pub(super) mode: Mode,
     pub(super) transit: bool,
     pub(super) grant: HostGrant,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) managed_route: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) service_access: Option<String>,
+    // The first service review creates an Ask account without an explicit desktop Ask rule.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) service_created: bool,
     pub(super) fixed_commands: Vec<Vec<String>>,
     pub(super) service_actions: BTreeMap<String, BTreeMap<String, ServiceActionRule>>,
 }
@@ -137,6 +144,13 @@ impl Agent {
 
     pub(super) fn managed_policy(&self) -> bool {
         self.software_preset.is_some() || self.ssh_preset.is_some()
+    }
+
+    pub(super) fn default_preset(&self) -> Option<Preset> {
+        let software = self.software_preset?;
+        let ssh = self.ssh_preset?;
+        let local = self.local_preset.unwrap_or(Preset::HighRisk);
+        (software == ssh && ssh == local).then_some(software)
     }
 
     pub(super) fn activate_policy(&mut self) {
@@ -217,6 +231,9 @@ impl Agent {
         if !self.managed_policy() {
             return Mode::Allow;
         }
+        if self.account_managed(host) {
+            return Mode::Allow;
+        }
         self.account(host)
             .map_or(Mode::Deny, |account| account.mode)
     }
@@ -245,10 +262,26 @@ impl Agent {
             return requested.map_or_else(|| host.default_login(), |id| host.login(Some(id)));
         }
         let scope = self.login_scope(&host.id).ok_or("account_not_allowed")?;
-        let id = requested
-            .or(scope.default_login.as_deref())
-            .ok_or("account_not_allowed")?;
-        let account = scope.accounts.get(id).ok_or("account_not_allowed")?;
+        if let Some(id) = requested.or(scope.default_login.as_deref()) {
+            let account = scope.accounts.get(id).ok_or("account_not_allowed")?;
+            return Self::resolve_target_account(host, id, account);
+        }
+        let mut eligible = scope
+            .accounts
+            .iter()
+            .filter_map(|(id, account)| Self::resolve_target_account(host, id, account).ok());
+        let endpoint = eligible.next().ok_or("account_not_allowed")?;
+        if eligible.next().is_some() {
+            return Err("account_selection_required".into());
+        }
+        Ok(endpoint)
+    }
+
+    fn resolve_target_account(
+        host: &Host,
+        id: &str,
+        account: &AccountPolicy,
+    ) -> Result<Host, String> {
         if account.transit {
             return Err("account_not_allowed".into());
         }
@@ -277,15 +310,18 @@ impl Agent {
             .default_login
             .as_deref()
             .filter(|id| scope.accounts.get(*id).is_some_and(allowed));
-        let mut transit = scope.accounts.iter().filter(|(_, a)| allowed(a));
-        let id = match preferred {
-            Some(id) => id,
-            None => match (transit.next(), transit.next()) {
-                (Some((id, _)), None) => id,
-                _ => return Err("transit_account_not_allowed".into()),
-            },
-        };
-        Self::resolve_account(host, id, &scope.accounts[id])
+        if let Some(id) = preferred {
+            return Self::resolve_account(host, id, &scope.accounts[id]);
+        }
+        let mut transit = scope
+            .accounts
+            .iter()
+            .filter(|(_, account)| allowed(account))
+            .filter_map(|(id, account)| Self::resolve_account(host, id, account).ok());
+        match (transit.next(), transit.next()) {
+            (Some(endpoint), None) => Ok(endpoint),
+            _ => Err("transit_account_not_allowed".into()),
+        }
     }
 
     pub(super) fn validate_route_accounts(&self, route: &[Host]) -> Result<(), String> {
@@ -306,6 +342,13 @@ impl Agent {
         {
             return Err("account_not_allowed".into());
         }
+        if self
+            .account(target)
+            .and_then(|account| account.managed_route.as_deref())
+            .is_some_and(|approved| approved != crate::service_control::identity(route))
+        {
+            return Err("managed_route_changed".into());
+        }
         Ok(())
     }
 
@@ -313,6 +356,144 @@ impl Agent {
         self.managed_policy()
             && self.host_visibility(host) != Mode::Deny
             && self.login_scope(&host.id).is_none()
+    }
+
+    pub(super) fn preview_login_route(
+        &self,
+        hosts: &[Host],
+        host: &Host,
+        login: Option<&str>,
+    ) -> Result<Vec<Host>, String> {
+        let mut preview;
+        let agent = if self.needs_account_consent(host) {
+            preview = self.clone();
+            preview.prepare_first_access(host, login)?;
+            &preview
+        } else {
+            self
+        };
+        let endpoint = agent.resolve_login(host, login)?;
+        remote::resolved_route(agent, hosts, &endpoint)
+    }
+
+    pub(super) fn set_managed_account(
+        &mut self,
+        hosts: &[Host],
+        host: &Host,
+        login: &str,
+        enabled: bool,
+    ) -> Result<(), String> {
+        if !self.managed_policy() {
+            return Err("select_preset".into());
+        }
+        if !enabled {
+            let account = self
+                .account_policies
+                .get_mut(&host.id)
+                .and_then(|s| s.accounts.get_mut(login))
+                .ok_or("unknown_account")?;
+            account.managed_route = None;
+            return Ok(());
+        }
+        let endpoint = host.login(Some(login)).map_err(|_| "unknown_account")?;
+        if endpoint.login_id() != login || self.host_visibility(host) == Mode::Deny {
+            return Err("account_not_allowed".into());
+        }
+        let first_account = !self.account_policies.contains_key(&host.id);
+        let scope = self.account_policies.entry(host.id.clone()).or_default();
+        let account = scope
+            .accounts
+            .entry(login.to_owned())
+            .or_insert_with(|| AccountPolicy {
+                user: endpoint.user.clone(),
+                mode: Mode::Allow,
+                ..Default::default()
+            });
+        if account.user != endpoint.user
+            || account.mode == Mode::Deny
+            || (account.mode == Mode::Ask && account.service_access.is_none())
+            || account.transit
+        {
+            return Err("account_not_allowed".into());
+        }
+        // The desktop confirms the current route. Resolve it before committing the cloned policy.
+        account.managed_route = None;
+        let route = read_agent_route(self, hosts, &endpoint)?;
+        let account = self
+            .account_policies
+            .get_mut(&host.id)
+            .unwrap()
+            .accounts
+            .get_mut(login)
+            .unwrap();
+        account.managed_route = Some(route);
+        if first_account
+            && self
+                .hosts
+                .get(&host.id)
+                .and_then(|grant| grant.visibility)
+                .is_none()
+        {
+            self.set_visibility(hosts, host, Mode::Allow);
+        }
+        Ok(())
+    }
+
+    pub(super) fn can_remember_services_for_account(&self, endpoint: &Host) -> bool {
+        self.account(endpoint).is_some_and(|account| {
+            !account.transit
+                && (account.mode == Mode::Allow
+                    || (account.mode == Mode::Ask && account.service_created))
+        })
+    }
+
+    pub(super) fn service_route(&self, endpoint: &Host) -> Option<&str> {
+        self.account(endpoint)?.service_access.as_deref()
+    }
+
+    pub(super) fn service_rememberable(&self, endpoint: &Host, start: bool) -> bool {
+        matches!(
+            self.ssh_preset_for(endpoint),
+            Some(Preset::HighRisk | Preset::Full)
+        ) && self.host_visibility(endpoint) != Mode::Deny
+            && self
+                .hosts
+                .get(&endpoint.id)
+                .is_none_or(|g| g.visibility != Some(Mode::Ask))
+            && self.operation_policy(endpoint, Capability::OpenService).0 == Mode::Allow
+            && (!start || self.operation_policy(endpoint, Capability::RunLocal).0 == Mode::Allow)
+    }
+
+    pub(super) fn remember_service_account(
+        &mut self,
+        host: &Host,
+        login: &str,
+        hosts: &[Host],
+    ) -> Result<(), String> {
+        let new = !self.account_policies.contains_key(&host.id);
+        if new {
+            self.prepare_first_access(host, Some(login))?;
+            self.account_policies
+                .get_mut(&host.id)
+                .ok_or("account_not_allowed")?
+                .default_login = None;
+        }
+        let endpoint = self.resolve_login(host, Some(login))?;
+        let route = read_agent_route(self, hosts, &endpoint)?;
+        let account = self
+            .account_policies
+            .get_mut(&host.id)
+            .and_then(|scope| scope.accounts.get_mut(login))
+            .ok_or("account_not_allowed")?;
+        account.service_access = Some(route);
+        if new {
+            // Service consent must not make unrelated SSH operations automatic.
+            account.mode = Mode::Ask;
+            account.service_created = true;
+            // Permit discovery without binding the host's general SSH execution route.
+            self.ensure_host(host).visibility = Some(Mode::Allow);
+        }
+        Ok(())
     }
 
     pub(super) fn prepare_first_access(
@@ -369,9 +550,19 @@ impl Agent {
             if let Some(mode) = self.hosts.get(&host.id).and_then(|h| h.modes.get(&cap)) {
                 return (*mode, "host");
             }
-            if let Some(preset) = self.host_presets.get(&host.id) {
-                return (managed_mode(*preset, cap), "host");
+        }
+        if self.account_managed(host) {
+            if let Some(mode) = self.general_modes.get(&cap) {
+                return (*mode, "default");
             }
+            return (Mode::Allow, "account");
+        }
+        if let Some(preset) = self
+            .host_presets
+            .get(&host.id)
+            .filter(|_| !self.unified_ssh)
+        {
+            return (managed_mode(*preset, cap), "host");
         }
         (self.general_mode(cap), "default")
     }
@@ -380,8 +571,15 @@ impl Agent {
         self.operation_policy(host, cap).1
     }
 
+    fn account_managed(&self, endpoint: &Host) -> bool {
+        self.account(endpoint).is_some_and(|account| {
+            account.mode != Mode::Deny && !account.transit && account.managed_route.is_some()
+        })
+    }
+
     pub(super) fn full_ssh(&self, host: &Host) -> bool {
-        self.managed_policy() && self.ssh_preset_for(host) == Some(Preset::Full)
+        self.managed_policy()
+            && (self.account_managed(host) || self.ssh_preset_for(host) == Some(Preset::Full))
     }
 
     pub(super) fn fixed_command(&self, host: &Host, argv: &[String]) -> Option<Mode> {
@@ -440,12 +638,19 @@ impl Agent {
         let accounts = draft::login_choices(host).filter_map(|choice| {
             let endpoint = host.login(Some(&choice.id)).ok()?;
             let rule = self.account(&endpoint);
+            let selected_route = remote::selected_login_route(self, hosts, &endpoint).ok()
+                .filter(|route| route.iter().all(|hop| self.host_visibility(hop) != Mode::Deny));
+            let managed_route_changed = rule.and_then(|r| r.managed_route.as_ref()).is_some_and(|saved|
+                selected_route.as_ref().is_none_or(|route| &crate::service_control::identity(route) != saved));
+            let managed_route = selected_route.map(|route| route.iter().map(|hop| json!({"name":hop.name,"user":hop.user,"address":hop.address,"port":hop.port})).collect::<Vec<_>>());
             let actions = rule.map(|account| account.service_actions.iter().map(|(service, actions)| {
                 (service, actions.iter().map(|(action, rule)| (action, rule.mode)).collect::<BTreeMap<_,_>>())
             }).collect::<BTreeMap<_,_>>());
             Some(json!({
                 "effectiveServiceActions":self.effective_service_actions(config, hosts, &endpoint),
+                "serviceAccess":rule.is_some_and(|account|account.service_access.is_some()),
                 "id": choice.id, "user": choice.user, "label": choice.label,
+                "managedRouteChanged":managed_route_changed, "managedRoute":managed_route, "configured":scope.is_some_and(|s| s.accounts.contains_key(&choice.id)), "managed":self.account_managed(&endpoint),
                 "mode": rule.map_or(Mode::Deny, |r| r.mode), "transit":rule.is_some_and(|r|r.transit),
                 "canDelegateTerminal":self.ssh_mode_for(&endpoint,remote::terminal_attach_capability(self)) != Mode::Deny,
                 "modes":rule.into_iter().flat_map(|r| &r.grant.modes).filter(|(cap,_)| cap.available_to(self)).collect::<BTreeMap<_,_>>(),
@@ -459,7 +664,7 @@ impl Agent {
         let services = config
             .services
             .iter()
-            .filter(|s| s.host_ids.contains(&host.id))
+            .filter(|s| s.owner_host() == Some(host.id.as_str()))
             .map(|s| {
                 let mut actions = s
                     .actions
@@ -505,10 +710,9 @@ impl Agent {
             .service_actions
             .iter()
             .filter_map(|(id, actions)| {
-                let service = config
-                    .services
-                    .iter()
-                    .find(|service| &service.id == id && service.host_ids.contains(&endpoint.id))?;
+                let service = config.services.iter().find(|service| {
+                    &service.id == id && service.owner_host() == Some(endpoint.id.as_str())
+                })?;
                 let revision = remote::service_action_revision(
                     &remote::service_policy_revision(service),
                     &route,
@@ -873,6 +1077,7 @@ pub(super) struct HostList {
 
 #[derive(Clone, PartialEq, Eq)]
 enum HostSelection {
+    ServiceOpen(Box<remote::service_access::Review>),
     View,
     Forward {
         id: String,
@@ -901,6 +1106,7 @@ impl HostSelection {
     fn allowed(&self, agent: &Agent) -> bool {
         match self {
             Self::View
+            | Self::ServiceOpen(_)
             | Self::Forward { .. }
             | Self::Runtime { .. }
             | Self::Login { .. }
@@ -911,6 +1117,13 @@ impl HostSelection {
 
     fn candidates(&self, cfg: &Config, hosts: &[Host], agent: &Agent) -> BTreeMap<String, String> {
         match self {
+            Self::ServiceOpen(review) => hosts
+                .iter()
+                .filter(|h| {
+                    h.id == review.host && managed(cfg, h) && agent.host_visibility(h) != Mode::Deny
+                })
+                .map(|h| (h.id.clone(), digest(&(h, agent.host_policy_key(&h.id)))))
+                .collect(),
             Self::View => hosts
                 .iter()
                 .filter(|h| managed(cfg, h))
@@ -995,6 +1208,15 @@ impl HostSelection {
 }
 
 impl HostList {
+    pub(super) fn service_review(
+        &self,
+    ) -> Option<(&remote::service_access::Review, &remote::Target)> {
+        if let HostSelection::ServiceOpen(review) = &self.selection {
+            return Some((review, self.runtime.as_deref()?));
+        }
+        None
+    }
+
     fn targeted(&self) -> bool {
         !matches!(
             self.selection,
@@ -1022,7 +1244,10 @@ impl HostList {
 
     pub(super) fn continuation(&self) -> Option<remote::Target> {
         match &self.selection {
-            HostSelection::Forward { id, .. } => Some(remote::Target::Forward { id: id.clone() }),
+            HostSelection::Forward { id, .. } => Some(remote::Target::Forward {
+                id: id.clone(),
+                login: None,
+            }),
             HostSelection::Runtime { .. } => self.runtime.as_deref().cloned(),
             _ => None,
         }
@@ -1036,6 +1261,7 @@ impl HostList {
         matches!(
             self.selection,
             HostSelection::Runtime { .. }
+                | HostSelection::ServiceOpen(_)
                 | HostSelection::Forward { .. }
                 | HostSelection::ForwardStatus { .. }
                 | HostSelection::Login { .. }
@@ -1062,24 +1288,23 @@ impl HostList {
     }
 
     pub(super) fn pending(&self, id: &str, agent: &Agent, cfg: &Config, hosts: &[Host]) -> Value {
+        if let Some((review, _)) = self.service_review() {
+            if let Some(host) = hosts.iter().find(|h| h.id == review.host) {
+                return review.pending(id, agent, host);
+            }
+        }
         let current = self.selection.candidates(cfg, hosts, agent);
         let candidates: Vec<_> = hosts
             .iter()
             .filter(|h| self.matches(&current, &h.id))
             .map(|h| {
-                let route = if agent.managed_policy() {
-                    let login = self.runtime.as_deref().and_then(|target| target.account_for_host(cfg,&h.id));
-                    let mut preview = agent.clone();
-                    preview.prepare_first_access(h, login).and_then(|_| preview.resolve_login(h, login))
-                        .and_then(|endpoint| remote::resolved_route(&preview,hosts,&endpoint)).unwrap_or_default()
-                } else {
-                    ssh_route(hosts,h).unwrap_or_default()
-                };
+                let login = self.runtime.as_deref().and_then(|target| target.account_for_host(cfg,&h.id));
+                let route = agent.preview_login_route(hosts, h, login).unwrap_or_default();
                 let jumps: Vec<_> = route.iter().take(route.len().saturating_sub(1))
                     .map(|hop|json!({"name":hop.name,"user":hop.user,"address":hop.address,"port":hop.port})).collect();
                 let offer_choice = agent.needs_account_consent(h)
                     && !matches!(self.selection, HostSelection::Add { .. })
-                    && self.runtime.as_deref().and_then(|target| target.account_for_host(cfg,&h.id)).is_none();
+                    && login.is_none();
                 let choices = offer_choice.then(|| draft::login_choices(h).collect::<Vec<_>>());
                 json!({"id":h.id,"name":h.name,"address":h.address,"port":h.port,
                     "user":route.last().map(|login|&login.user),"jumps":jumps,
@@ -1149,17 +1374,30 @@ pub(super) fn host_items(
     hosts: &[Host],
     selected: &BTreeSet<String>,
 ) -> Vec<Value> {
-    hosts.iter().filter(|h| managed(cfg, h)
-        && (agent.host_visibility(h) == Mode::Allow || selected.contains(&h.id)))
-        .map(|h| json!({
-            "id":h.id,"name":h.name,"address":h.address,"port":h.port,"appearance":h.appearance,
-            "user":agent.resolve_login(h,None).ok().map(|login|login.user),
-            "modes":SSH_CAPS.iter().map(|cap|(*cap,agent.ssh_mode(h,*cap))).collect::<BTreeMap<_,_>>(),
-            "readDirectories":agent.resolve_login(h,None).ok().map(|endpoint| visible_directories(agent,hosts,&endpoint,Capability::FileRead)).unwrap_or_default(),
-            "writeDirectories":agent.resolve_login(h,None).ok().map(|endpoint| visible_directories(agent,hosts,&endpoint,Capability::FileWrite)).unwrap_or_default(),
-            "projectDirectories":agent.resolve_login(h,None).ok().and_then(|endpoint| directories(agent,hosts,&endpoint))
-                .filter(|_|agent.ssh_mode(h,Capability::Develop)!=Mode::Deny).into_iter().flatten().collect::<Vec<_>>()
-        })).collect()
+    hosts.iter()
+        .filter(|h| managed(cfg, h) && (agent.host_visibility(h) == Mode::Allow || selected.contains(&h.id)))
+        .map(|h| {
+            let resolved = agent.resolve_login(h, None);
+            let selection_required = resolved.as_ref().is_err_and(|error| error == "account_selection_required");
+            let endpoint = resolved.as_ref().ok();
+            let mode = |cap| {
+                if agent.managed_policy() {
+                    endpoint.map_or(Mode::Deny, |account| agent.ssh_mode_for(account, cap))
+                } else {
+                    agent.ssh_mode(h, cap)
+                }
+            };
+            json!({
+                "id":h.id,"name":h.name,"address":h.address,"port":h.port,"appearance":h.appearance,
+                "user":endpoint.map(|account| &account.user),"accountSelectionRequired":selection_required,
+                "modes":SSH_CAPS.iter().map(|cap|(*cap,mode(*cap))).collect::<BTreeMap<_,_>>(),
+                "readDirectories":endpoint.map(|account| visible_directories(agent,hosts,account,Capability::FileRead)).unwrap_or_default(),
+                "writeDirectories":endpoint.map(|account| visible_directories(agent,hosts,account,Capability::FileWrite)).unwrap_or_default(),
+                "projectDirectories":endpoint.filter(|_|mode(Capability::Develop)!=Mode::Deny)
+                    .and_then(|account| directories(agent,hosts,account)).into_iter().flatten().collect::<Vec<_>>()
+            })
+        })
+        .collect()
 }
 
 pub(super) fn host_list(
@@ -1263,6 +1501,27 @@ pub(super) fn request_forward_status(
             host: host.id.clone(),
             rule: rule.id.clone(),
             key: digest(rule),
+        },
+    )
+}
+
+pub(super) fn request_service_hosts(
+    req: &mut Requests,
+    owner: &str,
+    cfg: &Config,
+    hosts: &[Host],
+    target: remote::Target,
+    review: remote::service_access::Review,
+) -> Result<Value, String> {
+    let selection = HostSelection::ServiceOpen(Box::new(review));
+    let candidates = selection.candidates(cfg, hosts, &cfg.agent_access.agents[owner]);
+    request_hosts(
+        req,
+        owner,
+        HostList {
+            selection,
+            candidates,
+            runtime: Some(Box::new(target)),
         },
     )
 }
@@ -1508,7 +1767,7 @@ pub(super) fn decide_hosts(
                 });
             if matches!(decision, Decision::Always | Decision::AlwaysAllHosts) {
                 agent.prepare_first_access(host, login)?;
-                let route = agent.resolve_login(host, None).ok().and_then(|endpoint| {
+                let route = agent.resolve_login(host, login).ok().and_then(|endpoint| {
                     read_agent_route(agent, &hosts, &endpoint)
                         .ok()
                         .map(|route| (endpoint, route))
