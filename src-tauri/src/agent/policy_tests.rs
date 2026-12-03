@@ -571,7 +571,7 @@ fn first_project_approves_the_account_and_directory_in_one_operation() {
             .request(Command::TaskOpenDirectory {
                 host: "development".into(),
                 root: "/fixture".into(),
-                options: remote::project::DirectoryOptions::default(),
+                options: serde_json::from_value(json!({"tool":"npm","minutes":30})).unwrap(),
             })
             .unwrap();
         assert_eq!(pending["status"], "waiting_for_approval");
@@ -591,6 +591,42 @@ fn first_project_approves_the_account_and_directory_in_one_operation() {
             let persistent = directories(actor, hosts, &endpoint).is_some();
             assert_eq!(persistent, matches!(decision, Decision::Always));
         });
+        if matches!(decision, Decision::Always) {
+            let reopen = |root: &str| Command::TaskOpenDirectory {
+                host: "development".into(),
+                root: root.into(),
+                options: serde_json::from_value(json!({"tool":"make","minutes":90})).unwrap(),
+            };
+            assert_eq!(
+                fixture.request(reopen("/fixture/subdir")).unwrap()["status"],
+                "starting"
+            );
+            assert_eq!(
+                fixture.request(reopen("/fixture-other")).unwrap()["status"],
+                "waiting_for_approval"
+            );
+            fixture.edit(|actor, hosts| {
+                let endpoint = actor.resolve_login(&hosts[0], None).unwrap();
+                actor
+                    .account_grant_mut(&endpoint)
+                    .unwrap()
+                    .modes
+                    .insert(Capability::Develop, Mode::Ask);
+            });
+            let session = fixture.request(reopen("/fixture")).unwrap();
+            let pending = view(&fixture.state);
+            let review = pending["pending"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["id"] == session["operationId"])
+                .unwrap();
+            assert_eq!(
+                review["summary"]["runtime"]["resource"]["directoryGranted"],
+                true
+            );
+            assert_eq!(review["canRemember"], false);
+        }
     }
 }
 

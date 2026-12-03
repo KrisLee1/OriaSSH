@@ -149,7 +149,7 @@ fn help(args: &[String], as_json: bool) -> ExitCode {
                     let words: Vec<_> = usage.split_whitespace().take(2).collect();
                     let flow = match words.as_slice() {
                         ["theme", "template" | "tokens"] => "direct",
-                        ["task", "open" | "terminal"] => "operation",
+                        ["task", "open" | "terminal" | "exec"] => "operation",
                         ["task", "extend" | "files" | "read" | "write" | "delete" | "run"] => {
                             "task"
                         }
@@ -231,7 +231,7 @@ For a new service, use oriassh help service template to start from a built-in re
         Some("terminal") => Some("terminal sessions lists available local and SSH panes with sessionId, tab and pane positions. terminal attach SESSION requests access to an existing pane, without opening another connection. terminal open HOST [--login LOGIN_ID] opens a shared terminal or reuses one already handed to you on the selected account. Use terminal open local to open a terminal on this computer. terminal history searches completed commands in the active tab. Add --session ID to target any listed pane, --list to omit output, --record BLOCK to get one command, or --after CURSOR for another page. terminal read SESSION reads live output and supports --after CURSOR. terminal send SESSION --stdin stages one command for the user; add --execute before --stdin to run it yourself. terminal execute SESSION submits the current draft. terminal key SESSION KEY requires execution permission. Use terminal request-input SESSION when a prompt needs the user; wait for it to complete or run terminal status SESSION to check the input owner. Add --finish key for single-key menus. Never request secrets in chat. If the user stops sharing, attach again only when the task needs access. For one-shot commands use exec."),
         Some("capabilities") => Some("Use the same --agent or --profile as the operation. Run capabilities for this Agent’s software, local and default SSH policies. software.configInventory and software.canvasInventory report the rules for config list and canvas list. Run capabilities local to inspect this computer’s policy, including local.fixedCommands. Run capabilities HOST for an allowed host and its Agent default, or capabilities HOST --login LOGIN_ID to inspect a permitted account’s effective rules. target.fixedCommands lists exact argument vectors with their modes, and target.serviceActions lists service and action IDs with their effective modes. Use host list and host logins HOST for IDs. Manage policy in OriaSSH Settings > Agent access."),
         Some("pair") => Some("For explicit pairing, use oriassh --profile dev pair --name Builder and compare the short code in OriaSSH. Reuse --profile dev for later calls. Named agents can also start directly with --agent NAME."),
-        Some("task") => Some("Example: oriassh task open HOST /srv/app. An added directory opens directly. Otherwise ask the user to allow the directory in OriaSSH. The command waits and returns result.taskId for task read, write or run. For background work use --no-wait before the command, then operation wait OPERATION_ID or task wait TASK_ID ID. Directory tasks default to 60 minutes; --minutes accepts 1 to 480. build and test require read access. Both waits accept --timeout SECONDS (default 60). A timeout returns exit 2 and leaves the action running. Builds and tests use the tool detected from the project, with an optional --tool on task run. File deletion follows the SSH file deletion setting within authorized directories. A changed deletion manifest requires confirmation. A conflicting overwrite also requires confirmation unless Fully managed SSH applies."),
+        Some("task") => Some("Example: oriassh task open HOST /srv/app. An added directory opens directly. Otherwise ask the user to allow the directory in OriaSSH. The command waits and returns result.taskId for task read, write or run. For background work use --no-wait before the command, then operation wait OPERATION_ID or task wait TASK_ID ID. Project sessions have no default expiry. Use --minutes (1 to 480) only for a time-limited session. Run any program with task exec TASK -- PROGRAM [ARG ...] in the project directory under the SSH account’s command permissions. build and test require read access. Both waits accept --timeout SECONDS (default 60). A timeout returns exit 2 and leaves the action running. Builds and tests use the tool detected from the project, with an optional --tool on task run. File deletion follows the SSH file deletion setting within authorized directories. A changed deletion manifest requires confirmation. A conflicting overwrite also requires confirmation unless Fully managed SSH applies."),
         _ => None,
     };
     let config_example;
@@ -385,6 +385,9 @@ fn task(args: &[&str]) -> Result<Value, String> {
                 *id,
                 json!({"action":"write","path":path,"data":data_encoding::BASE64.encode(&input(local,262144)?),"version":version}),
             )
+        }
+        ["exec", id, "--", argv @ ..] if !argv.is_empty() => {
+            (*id, json!({"action":"exec","argv":argv}))
         }
         ["delete", id, paths @ ..] if !paths.is_empty() => {
             (*id, json!({"action":"delete","paths":paths}))
@@ -1363,6 +1366,23 @@ mod tests {
     fn parse(args: &[&str]) -> Result<Value, String> {
         let args: Vec<_> = args.iter().map(|value| (*value).to_owned()).collect();
         command(&args)
+    }
+
+    #[test]
+    fn project_command_preserves_the_program_and_its_arguments() {
+        assert_eq!(
+            parse(&[
+                "task",
+                "exec",
+                "project-id",
+                "--",
+                "custom-tool",
+                "--help",
+                "a b"
+            ])
+            .unwrap(),
+            json!({"op":"task","id":"project-id","request":{"action":"exec","argv":["custom-tool","--help","a b"]}})
+        );
     }
 
     #[test]

@@ -54,6 +54,112 @@ fn open_parent(path: &Path, mutation: bool) -> Result<(Anchor, &OsStr), String> 
     Ok((Anchor::open(parent, mutation)?, name))
 }
 
+pub(crate) fn opened_file_identity(file: &File) -> Result<String, String> {
+    let metadata = file.metadata().map_err(io_error)?;
+    Ok(digest(&(
+        identity(&metadata, file)?,
+        metadata.created().ok(),
+    )))
+}
+
+fn verify_owned_file(
+    file: &mut File,
+    expected_identity: &str,
+    expected_digest: [u8; 32],
+    max_bytes: u64,
+) -> Result<(), String> {
+    if opened_file_identity(file)? != expected_identity {
+        return Err("scope_changed".into());
+    }
+
+    let mut bytes = Vec::new();
+    file.take(max_bytes + 1)
+        .read_to_end(&mut bytes)
+        .map_err(io_error)?;
+    let actual_digest: [u8; 32] = Sha256::digest(&bytes).into();
+    if bytes.len() as u64 > max_bytes || actual_digest != expected_digest {
+        return Err("scope_changed".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn publish_skill_update(
+    path: &Path,
+    staged: tempfile::NamedTempFile,
+    expected_identity: &str,
+    expected_digest: [u8; 32],
+    max_bytes: u64,
+) -> Result<(), String> {
+    let (anchor, name) = open_parent(path, true)?;
+    let existing = anchor.inspect(name, Some(false))?;
+    let mut file = anchor.leaf(name)?.ok_or("file_unavailable")?;
+    verify_owned_file(&mut file, expected_identity, expected_digest, max_bytes)?;
+    drop(file);
+    let staged_name = staged.path().file_name().ok_or("unsafe_target")?;
+    let staged_leaf = anchor.leaf(staged_name)?.ok_or("file_unavailable")?;
+    if opened_file_identity(&staged_leaf)? != opened_file_identity(staged.as_file())? {
+        return Err("scope_changed".into());
+    }
+    drop(staged_leaf);
+    anchor.check()?;
+    existing.expect(&anchor.inspect(name, Some(false))?)?;
+    #[cfg(unix)]
+    anchor.rename(staged_name, name, true)?;
+    // Persist by rename to retain the staged file's creation time and recorded identity.
+    // The Windows anchor holds all parent directories against relocation.
+    #[cfg(windows)]
+    staged
+        .persist(path)
+        .map_err(|error| io_error(error.error))?;
+    Ok(())
+}
+
+pub(crate) fn remove_unchanged_file(
+    path: &Path,
+    expected_identity: &str,
+    expected_digest: [u8; 32],
+    max_bytes: u64,
+    remove_parent: bool,
+) -> Result<(), String> {
+    let (anchor, name) = open_parent(path, true)?;
+    if anchor.names(0, 2)?.as_slice() != [name] {
+        return Err("scope_changed".into());
+    }
+    let prior = anchor.inspect(name, Some(false))?;
+    #[cfg(windows)]
+    let mut file = anchor.lock_delete(name, &prior)?;
+    #[cfg(not(windows))]
+    let mut file = anchor.leaf(name)?.ok_or("file_unavailable")?;
+    verify_owned_file(&mut file, expected_identity, expected_digest, max_bytes)?;
+    anchor.check()?;
+    #[cfg(windows)]
+    windows::delete_locked(file)?;
+    #[cfg(not(windows))]
+    {
+        prior.expect(&anchor.inspect(name, Some(false))?)?;
+        anchor.remove(name, false)?;
+    }
+
+    if remove_parent {
+        let parent = anchor.path.clone();
+        let previous = identity(&anchor.file.metadata().map_err(io_error)?, &anchor.file)?;
+        drop(anchor);
+        // The directory may now have entries of its own. Removing it is only a cleanup step.
+        let _ = (|| {
+            let (root, name) = open_parent(&parent, true)?;
+            let directory = root.leaf(name)?.ok_or("file_unavailable")?;
+            let current = identity(&directory.metadata().map_err(io_error)?, &directory)?;
+            drop(directory);
+            if previous == current {
+                root.check()?;
+                root.remove(name, true)?;
+            }
+            Ok::<(), String>(())
+        })();
+    }
+    Ok(())
+}
+
 fn io_error(error: io::Error) -> String {
     match error.kind() {
         io::ErrorKind::NotFound => "file_unavailable",

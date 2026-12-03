@@ -188,6 +188,12 @@ pub(super) struct HistoryPage {
     pub record: Option<String>,
 }
 #[derive(Clone, Serialize)]
+pub(super) struct ProjectCommand {
+    task: String,
+    root: String,
+}
+
+#[derive(Clone, Serialize)]
 pub(super) enum Target {
     DesktopCommand {
         host: String,
@@ -228,6 +234,8 @@ pub(super) enum Target {
         input: pty::Submission,
     },
     Exec {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        project: Option<ProjectCommand>,
         host: String,
         argv: Vec<String>,
         login: Option<String>,
@@ -682,7 +690,12 @@ impl Target {
                     login.as_ref(),
                 )
             }
-            Self::Exec { host, argv, login } => {
+            Self::Exec {
+                host,
+                argv,
+                login,
+                project,
+            } => {
                 let command = oneshot::command_line(argv)?;
                 let query = oneshot::diagnostic_program(argv);
                 if query.is_none() && agent.managed_policy() {
@@ -700,6 +713,14 @@ impl Target {
                 } else {
                     command
                 };
+                let mut detail = json!({"command": command, "argv": argv, "name": ""});
+                if let Some(project) = project {
+                    let root = crate::commands::quote_shell_word(&project.root);
+                    detail["cwd"] = json!(project.root);
+                    detail["command"] = json!(format!(
+                        "cd -P {root} && [ \"$(pwd -P)\" = {root} ] && {command}"
+                    ));
+                }
                 (
                     host,
                     if query.is_some() {
@@ -711,7 +732,7 @@ impl Target {
                     },
                     String::new(),
                     None,
-                    json!({"command":command,"argv":argv,"name":""}),
+                    detail,
                     login.as_ref(),
                 )
             }
@@ -1209,14 +1230,13 @@ impl Target {
             && agent.host_visibility(&h) != Mode::Deny
             && matches!(self, Self::Forward { .. } | Self::OpenService(_));
         let allowed = mode.min(related_mode) == Mode::Allow;
+        let directory_granted = match self {
+            Self::Project { spec, .. } => Some(spec.preapproved(agent, hosts, &h)),
+            _ => None,
+        };
         let mut automatic = file_covered
             && !review
-            && match self {
-                Self::Project { spec, .. } => {
-                    spec.preapproved(agent, hosts, &h) && (!managed_policy || allowed)
-                }
-                _ => allowed,
-            };
+            && directory_granted.map_or(allowed, |granted| granted && (!managed_policy || allowed));
         let relies_on_host = !matches!(
             self,
             Self::Project { .. }
@@ -1293,6 +1313,12 @@ impl Target {
         } else {
             digest(&(self, &revision, &route, &source_route, &summary))
         };
+        // Directory membership describes the approval UI. Adding a directory must
+        // not change the identity of the operation that the user just approved.
+        let mut summary = summary;
+        if let Some(granted) = directory_granted {
+            summary["runtime"]["resource"]["directoryGranted"] = json!(granted);
+        }
         Ok(Resolved {
             automatic,
             review,
@@ -1649,6 +1675,7 @@ impl Job {
 
     fn can_remember(&self) -> bool {
         !self.scope.review
+            && self.summary["runtime"]["resource"]["directoryGranted"] != true
             && !forced_confirmation(self.capability)
             && self.summary["runtime"]["resource"]["externalListener"] != true
             && self.summary["runtime"]["decision"]["canRemember"] != false
@@ -1867,6 +1894,11 @@ impl Job {
             *c = next;
             self.scope.automatic = true;
         }
+        if let Target::Project { host, .. } = &self.scope.target {
+            if let Some(agent) = c.agent_access.agents.get_mut(owner) {
+                agent.retain_project_account(host, &self.cancel);
+            }
+        }
         if managed_policy && always {
             self.scope.policy_key = self.scope.target.resolve(c, &hosts, owner)?.policy_key;
         }
@@ -1955,6 +1987,7 @@ pub(super) fn request(
                 let directory_granted = agent
                     .resolve_login(h, target.account_for_host(c, &h.id))
                     .is_ok_and(|endpoint| match &target {
+                        Target::Project { spec, .. } => spec.preapproved(agent, hosts, &endpoint),
                         Target::Write { path, .. } | Target::FileMutation { path, .. } => {
                             Target::transfer_in_scope(agent, &endpoint, hosts, path, true)
                         }
@@ -2016,6 +2049,20 @@ pub(super) fn request_with_id(
         }
     }
     let mut task = None;
+    if let Target::Exec {
+        project: Some(project),
+        ..
+    } = &target
+    {
+        let parent = req
+            .tasks
+            .get(&project.task)
+            .filter(|t| t.lease.owner() == owner && t.scoped(c, hosts))
+            .ok_or("task_closed")?;
+        task = Some(Arc::downgrade(parent));
+        r.summary["taskId"] = json!(project.task);
+        r.summary["taskName"] = json!(parent.project_name());
+    }
     if let Target::PtyInput { session, .. } = &target {
         if let Some(Entry {
             work: Work::Remote(parent),

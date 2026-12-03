@@ -239,7 +239,7 @@ async function runLayeredPermissions() {
     await report("layeredAuthenticated");
     if (posixRemoteQA) {
       await report("layeredRequestDirectory");
-      await toastAction("始终允许");
+      await toastAction("添加目录");
       await report("layeredDirectoryReady");
     }
     const approval = await report("layeredQuiet");
@@ -479,6 +479,9 @@ async function runLayeredPermissions() {
     const first = await report("layeredFirstProject");
     await toastAction("核对项目授权");
     const firstReview = await until(hasModal, "first-use project and account approval");
+    if (firstReview.querySelector('[role="checkbox"],input[type="checkbox"]')
+      || !text("button", "添加目录", firstReview) || !text("button", "拒绝", firstReview)
+      || /npm|30 分钟/.test(firstReview.textContent)) throw Error("Incorrect project directory approval");
     const account = await until(() => firstReview.querySelector('[role="combobox"]'), "first-use SSH account selector");
     account.click();
     const choices = await until(() => document.getElementById(account.getAttribute("aria-controls")), "first-use account choices");

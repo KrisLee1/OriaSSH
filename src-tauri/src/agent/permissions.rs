@@ -54,6 +54,19 @@ pub(super) struct AccountScope {
     pub(super) accounts: BTreeMap<String, AccountPolicy>,
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct TemporaryAccount {
+    scope: AccountScope,
+    expires: Instant,
+    projects: Vec<tokio_util::sync::CancellationToken>,
+}
+
+impl TemporaryAccount {
+    fn active(&self) -> bool {
+        Instant::now() < self.expires || self.projects.iter().any(|job| !job.is_cancelled())
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(super) struct AccountPolicy {
     pub(super) user: String,
@@ -147,8 +160,8 @@ impl Agent {
         self.account_policies.get(host).or_else(|| {
             self.temporary_accounts
                 .get(host)
-                .filter(|(expires, _)| Instant::now() < *expires)
-                .map(|(_, scope)| scope)
+                .filter(|grant| grant.active())
+                .map(|grant| &grant.scope)
         })
     }
 
@@ -156,7 +169,6 @@ impl Agent {
         &mut self,
         host: &Host,
         login: Option<&str>,
-        lifetime: Duration,
     ) -> Result<(), String> {
         self.prepare_first_access(host, login)?;
         let mut scope = self
@@ -166,11 +178,32 @@ impl Agent {
         for account in scope.accounts.values_mut() {
             account.mode = Mode::Ask;
         }
-        self.temporary_accounts
-            .retain(|_, (expires, _)| Instant::now() < *expires);
-        self.temporary_accounts
-            .insert(host.id.clone(), (Instant::now() + lifetime, scope));
+        self.temporary_accounts.retain(|_, grant| grant.active());
+        let grant = self
+            .temporary_accounts
+            .entry(host.id.clone())
+            .or_insert_with(|| TemporaryAccount {
+                scope: scope.clone(),
+                expires: Instant::now(),
+                projects: Vec::new(),
+            });
+        if grant.scope.default_login != scope.default_login {
+            grant.projects.clear();
+        }
+        grant.scope = scope;
+        grant.expires = Instant::now() + TTL;
         Ok(())
+    }
+
+    pub(super) fn retain_project_account(
+        &mut self,
+        host: &str,
+        job: &tokio_util::sync::CancellationToken,
+    ) {
+        if let Some(grant) = self.temporary_accounts.get_mut(host).filter(|g| g.active()) {
+            grant.projects.retain(|job| !job.is_cancelled());
+            grant.projects.push(job.clone());
+        }
     }
 
     fn account(&self, host: &Host) -> Option<&AccountPolicy> {
@@ -1488,12 +1521,7 @@ pub(super) fn decide_hosts(
             } else if request.continuation().is_some()
                 && !agent.account_policies.contains_key(&host.id)
             {
-                let lifetime = request
-                    .runtime
-                    .as_deref()
-                    .and_then(remote::Target::project_scope)
-                    .map_or(TTL, |(_, _, spec)| TTL + spec.lifetime());
-                agent.approve_temporary_account(host, login, lifetime)?;
+                agent.approve_temporary_account(host, login)?;
             }
         }
         // A one-time operation on a new runtime route must not downgrade remembered viewing.

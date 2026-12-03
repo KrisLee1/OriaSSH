@@ -168,8 +168,51 @@ function allowPrimary(name, host) {
     host, login: "primary:" + host, mode: "allow", makeDefault: true,
   });
 }
+async function verifyWelcome() {
+  const marker = "oria-tunnel.initial-preferences.v1";
+  const stage = sessionStorage.getItem("welcome-stage");
+  function restart(next, showWelcome) {
+    sessionStorage.setItem("welcome-stage", next);
+    if (showWelcome) localStorage.removeItem(marker);
+    location.reload();
+  }
+  if (!stage) {
+    localStorage.setItem("oria-tunnel-language", "zh-CN");
+    return restart("defaults", true);
+  }
+  if (stage === "completed") {
+    await until(() => document.querySelector(".app-titlebar"), "main window after welcome");
+    if (document.querySelector("#welcome-cli") || (await snap()).enabled) throw Error("Welcome preferences lost on reload");
+    return report("complete");
+  }
+  const cli = await until(() => document.querySelector("#welcome-cli"), "welcome CLI switch");
+  const skill = document.querySelector("#welcome-skill");
+  const changeDirectory = await until(() => text("button", "更改目录", hasModal()), "welcome directory picker");
+  const path = (await ipc("agent_skill_snapshot")).defaultRoot;
+  await until(() => [...hasModal().querySelectorAll("code")].some(node => node.textContent === path), "welcome destination");
+  if (!cli.checked || !skill.checked) throw Error("Expected both welcome defaults on");
+  if (stage === "skip-skill") await clickText("label", "添加 Skill", hasModal());
+  if (stage === "skip-cli") {
+    await clickText("label", "开启 CLI", hasModal());
+    await until(() => skill.disabled && !skill.checked, "CLI disables Skill");
+  }
+  if (stage !== "defaults") await until(() => changeDirectory.disabled, "directory picker disabled after opt-out");
+  await clickText("button", "开始使用", hasModal());
+  await until(() => localStorage.getItem(marker) === "completed", "welcome preferences saved");
+  const installed = await ipc("agent_skill_snapshot");
+  if ((await snap()).enabled !== (stage !== "skip-cli")) throw Error("Unexpected CLI setting");
+  if (stage === "defaults") {
+    if (installed.status !== "installed") throw Error("Default welcome Skill missing");
+    await report("welcomeInstalled");
+    await ipc("agent_skill_remove", { expectedRoot: installed.installedRoot });
+    return restart("skip-skill", true);
+  }
+  if (installed.status !== "missing") throw Error("Skill installed after opt-out");
+  return stage === "skip-skill" ? restart("skip-cli", true) : restart("completed", false);
+}
 async function run() {
   if (!window.__TAURI_INTERNALS__) return;
+  if (welcomeQA) return verifyWelcome();
   if (
     localStorage.getItem("oria-tunnel.initial-preferences.v1") !==
       "completed" ||
@@ -433,11 +476,8 @@ async function run() {
       () => document.querySelector(".agent-activity"),
       "activity popover",
     );
-    if (
-      pop.querySelector('[data-slot="empty-title"]')?.textContent !==
-        "暂无 Agent 活动" ||
-      !pop.querySelector('button[aria-label="Agent 访问"] .lucide-bolt')
-    )
+    await until(() => pop.querySelector('[role="switch"][aria-label="开启 CLI"]'), "idle CLI switch");
+    if (!pop.querySelector('button[aria-label="Agent 访问"] .lucide-bolt'))
       throw Error("missing idle state");
     pop.querySelector('button[aria-label="Agent 访问"]').click();
     await until(
@@ -458,6 +498,8 @@ async function run() {
       () => hasModal()?.querySelector(".agent-examples"),
       "capability examples",
     );
+    const disclosure = examples.closest("details");
+    if (!disclosure.open) disclosure.querySelector("summary").click();
     if (
       examples.querySelector("code")?.textContent !== "oriassh help" ||
       examples.querySelectorAll("ul:not([aria-hidden]) li").length !== 8
@@ -897,9 +939,9 @@ async function run() {
   await settings();
   if (!(await snap()).enabled)
     throw Error("new install must support direct CLI access");
-  await toggle(hasModal(), "启用本机 CLI 访问");
+  await toggle(hasModal(), "开启 CLI");
   await until(async () => !(await snap()).enabled, "disabled");
-  await toggle(hasModal(), "启用本机 CLI 访问");
+  await toggle(hasModal(), "开启 CLI");
   await until(async () => (await snap()).enabled, "enabled");
   await until(
     () =>
@@ -1356,7 +1398,7 @@ async function remoteRun(hostId) {
         await edit({ op: "permission", host: hostId, cap, mode: "allow" });
       }
       await report("approveFileDirectory");
-      await toastAction("始终允许");
+      await toastAction("添加目录");
       await report("fileDirectoryReady");
       await settings();
       const access = await panel(true);
@@ -1607,7 +1649,7 @@ async function remoteRun(hostId) {
       await edit({ op: "permission", host: hostId, cap: "filedelete", mode: "ask" });
       await edit({ op: "workspaceDirectoryAs", host: hostId, login: "primary:" + hostId, path: readRoot });
       const task = await report("taskOpen");
-      await toastAction("始终允许");
+      await toastAction("本次允许");
       await toastAction("去认证");
       const taskPassword = await until(
         () => hasModal()?.querySelector('input[type="password"]'),

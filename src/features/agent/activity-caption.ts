@@ -29,7 +29,7 @@ const actions: Record<string, string> = {
   "transfer pause": "transferPause", "transfer resume": "transferResume",
   exec: "exec", "exec local": "exec", "terminal open": "terminal", "terminal attach": "attachTerminal", "terminal execute": "exec", "terminal send": "send", "terminal key": "send", "terminal request-input": "input", "terminal close": "terminalClose",
   "task open": "taskOpen", "task extend": "taskExtend", "task wait": "taskWait", "task end": "taskEnd",
-  "task write": "write", "task delete": "delete", "task terminal": "terminal", "task run": "taskRun",
+  "task write": "write", "task delete": "delete", "task terminal": "terminal", "task run": "taskRun", "task exec": "exec",
   "operation wait": "opWait", "operation cancel": "cancel",
 };
 
@@ -67,7 +67,11 @@ export function runtimeAction(runtime: RuntimeScope) {
       ? "agentAccess.movePort"
       : "agentAccess.moveCard";
   if (cap === "localcanvas") return "agentAccess.moveLocalCard";
-  if (cap === "develop") return "agentAccess.requestDirectory";
+  if (cap === "develop") {
+    return resource.workspace === false || resource.directoryGranted
+      ? "agentAccess.openProjectSession"
+      : "agentAccess.requestDirectory";
+  }
   if (resource.externalListener) return "agentAccess.externalListener";
   if (resource.conflict) return "agentAccess.overwriteConflict";
   if (cap === "filewrite")

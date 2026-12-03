@@ -110,6 +110,7 @@ function CodeBlockCopyButton({
   return (
     <>
       <Button
+        type="button"
         data-slot="code-block-copy-button"
         data-copied={copied || undefined}
         variant={variant}
@@ -125,11 +126,14 @@ function CodeBlockCopyButton({
               setCopied(true);
               setCopyFailed(false);
             })
-            .catch(() => setCopyFailed(true));
+            .catch(() => {
+              setCopied(false);
+              setCopyFailed(true);
+            });
         }}
         {...props}
       >
-        {copied ? <CheckIcon /> : <CopyIcon />}
+        {copied ? <CheckIcon aria-hidden="true" /> : <CopyIcon aria-hidden="true" />}
       </Button>
       <span aria-live="polite" className="sr-only">
         {copied

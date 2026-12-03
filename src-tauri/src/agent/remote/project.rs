@@ -17,9 +17,14 @@ pub(crate) struct Spec {
     pub(super) write: bool,
     build: bool,
     test: bool,
+    #[serde(default = "automatic_tool")]
     tool: String,
-    minutes: u32,
+    minutes: Option<u32>,
 }
+fn automatic_tool() -> String {
+    "auto".into()
+}
+
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DirectoryOptions {
@@ -34,7 +39,7 @@ impl DirectoryOptions {
             spec.name = name;
         }
         if let Some(minutes) = self.minutes {
-            spec.minutes = minutes;
+            spec.minutes = Some(minutes);
         }
         if let Some(tool) = self.tool {
             spec.tool = tool;
@@ -75,8 +80,9 @@ pub(in crate::app::agent) fn allowed(agent: &Agent, h: &Host, cap: Capability) -
     agent.ssh_mode_for(h, cap) != Mode::Deny
 }
 impl Spec {
-    pub(in crate::app::agent) fn lifetime(&self) -> Duration {
-        Duration::from_secs(u64::from(self.minutes.min(480)) * 60)
+    fn deadline(&self, start: Instant) -> Option<Instant> {
+        self.minutes
+            .map(|n| start + Duration::from_secs(u64::from(n) * 60))
     }
 
     pub(in crate::app::agent) fn stage_account_directories(
@@ -128,7 +134,7 @@ impl Spec {
             build: read,
             test: read,
             tool: "auto".into(),
-            minutes: 60,
+            minutes: None,
         }
     }
 
@@ -190,7 +196,7 @@ impl Spec {
         if !draft::label(&self.name)
             || self.roots.is_empty()
             || self.roots.len() > 8
-            || !(1..=480).contains(&self.minutes)
+            || self.minutes.is_some_and(|n| !(1..=480).contains(&n))
             || !matches!(self.tool.as_str(), "auto" | "make" | "cargo" | "npm")
             || !(self.read || self.write)
             || ((self.build || self.test) && !self.read)
@@ -287,7 +293,9 @@ impl Spec {
     fn subset(&self, larger: &Self) -> bool {
         self.name == larger.name
             && self.tool == larger.tool
-            && self.minutes <= larger.minutes
+            && larger
+                .minutes
+                .is_none_or(|limit| self.minutes.is_some_and(|n| n <= limit))
             && (!self.read || larger.read)
             && (!self.write || larger.write)
             && (!self.build || larger.build)
@@ -302,6 +310,9 @@ impl Spec {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) enum Action {
+    Exec {
+        argv: Vec<String>,
+    },
     Terminal,
     List,
     Status {
@@ -439,7 +450,7 @@ struct Data {
     temporary_roots: Vec<String>,
     terminals: Vec<String>,
     spec: Spec,
-    expires: Instant,
+    expires: Option<Instant>,
     started: Instant,
     current_started: Instant,
     control: &'static str,
@@ -457,14 +468,17 @@ pub(in crate::app::agent) struct Task {
     login: Option<String>,
     endpoint: Value,
     name: String,
-    lease: Lease,
+    pub(super) lease: Lease,
     tx: mpsc::Sender<Operation>,
     data: Mutex<Data>,
 }
 impl Task {
+    pub(super) fn project_name(&self) -> String {
+        self.data.lock().unwrap().spec.name.clone()
+    }
     fn valid(&self, c: &Config, hosts: &[Host], d: &Data) -> bool {
         d.control == "active"
-            && d.expires > Instant::now()
+            && d.expires.is_none_or(|at| at > Instant::now())
             && !self.lease.cancel.is_cancelled()
             && self.lease.scope.valid(c, hosts, &self.lease.owner)
             && d.spec.covered_with(
@@ -506,7 +520,7 @@ impl Task {
     }
     fn view(&self, d: &Data, desktop: bool, include_log: bool) -> Value {
         let mut v = json!({"id":self.id,"owner":self.lease.owner,"agent":self.name,"host":self.host,"endpoint":self.endpoint,
-            "spec":d.spec,"control":d.control,"remainingSeconds":d.expires.saturating_duration_since(Instant::now()).as_secs(),
+            "spec":d.spec,"control":d.control,"remainingSeconds":d.expires.map(|at| at.saturating_duration_since(Instant::now()).as_secs()),
             "runner":d.runner,"current":d.current,"files":d.files,"pendingId":d.pending.as_ref().map(|p|&p.id)});
         if desktop && d.current.is_some() {
             v["currentAge"] = json!(d.current_started.elapsed().as_millis() as u64);
@@ -577,7 +591,7 @@ pub(in crate::app::agent) fn prune(req: &mut Requests) {
                 && job.scope.task.as_ref().is_some_and(|link| {
                     link.upgrade().is_none_or(|t| {
                         let d = t.data.lock().unwrap();
-                        d.control != "active" || d.expires <= Instant::now()
+                        d.control != "active" || d.expires.is_some_and(|at| at <= Instant::now())
                     })
                 })
             {
@@ -676,6 +690,28 @@ pub(in crate::app::agent) fn command(
                 Some(op) => t.result(&op, &d),
                 None => Ok(json!({"status":"ok","task":t.view(&d,false,true)})),
             }
+        }
+        Action::Exec { argv } => {
+            let root = d.spec.roots[0].clone();
+            drop(d);
+            return super::request(
+                req,
+                owner,
+                c,
+                hosts,
+                Target::Exec {
+                    host: t.host.clone(),
+                    login: t.endpoint["loginId"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .or_else(|| t.login.clone()),
+                    argv,
+                    project: Some(ProjectCommand {
+                        task: id.to_owned(),
+                        root,
+                    }),
+                },
+            );
         }
         Action::Terminal => {
             drop(d);
@@ -923,7 +959,7 @@ pub(super) async fn start(
                     vec![]
                 },
                 terminals: vec![],
-                expires: now + Duration::from_secs(spec.minutes as u64 * 60),
+                expires: spec.deadline(now),
                 started: now,
                 current_started: now,
                 spec,
@@ -986,7 +1022,13 @@ pub(super) async fn start(
             }
             changed(&app);
         }
-        let reason = if task.data.lock().unwrap().expires <= Instant::now() {
+        let reason = if task
+            .data
+            .lock()
+            .unwrap()
+            .expires
+            .is_some_and(|at| at <= Instant::now())
+        {
             "expired"
         } else {
             "closed"
@@ -1320,7 +1362,7 @@ pub async fn agent_task_control(
                                 d.temporary_roots.push(root.clone());
                             }
                         }
-                        d.expires = d.started + Duration::from_secs(spec.minutes as u64 * 60);
+                        d.expires = spec.deadline(d.started);
                         d.spec = spec;
                     }
                     if d.records.len() >= 24 {
@@ -1404,7 +1446,29 @@ mod tests {
     }
 
     #[test]
-    fn delete_checks_the_account_bound_to_the_project_task() {
+    fn sessions_only_expire_when_a_duration_was_requested() {
+        let spec: Spec = serde_json::from_value(json!({
+            "name":"workspace", "roots":["/srv/project"], "read":true, "write":true, "build":true, "test":true
+        })).unwrap();
+        let start = Instant::now();
+        assert_eq!(spec.deadline(start), None);
+        assert_eq!(spec.tool, "auto");
+        let limited = DirectoryOptions {
+            minutes: Some(30),
+            ..Default::default()
+        }
+        .apply(spec.clone())
+        .unwrap();
+        assert_eq!(
+            limited.deadline(start),
+            Some(start + Duration::from_secs(1800))
+        );
+        assert!(limited.subset(&spec));
+        assert!(!spec.subset(&limited));
+    }
+
+    #[test]
+    fn project_operations_use_the_bound_account_and_stop_on_revocation() {
         let alternate_login = new_id();
         let mut c = Config::default();
         c.hosts.push(Host {
@@ -1432,7 +1496,7 @@ mod tests {
             build: false,
             test: false,
             tool: "auto".into(),
-            minutes: 60,
+            minutes: None,
         };
         let owner = "agent";
         let mut agent = Agent::new("Project fixture".into());
@@ -1465,6 +1529,7 @@ mod tests {
             let grant = agent.account_grant_mut(&endpoint).unwrap();
             grant.ssh_route = route;
             grant.modes.insert(Capability::FileDelete, mode);
+            grant.modes.insert(Capability::ExecRisk, mode);
         }
         c.agent_access.enabled = true;
         c.agent_access.agents.insert(owner.into(), agent);
@@ -1512,7 +1577,7 @@ mod tests {
                         temporary_roots: vec![],
                         terminals: vec![],
                         spec: spec.clone(),
-                        expires: now + spec.lifetime(),
+                        expires: spec.deadline(now),
                         started: now,
                         current_started: now,
                         control: "active",
@@ -1526,6 +1591,23 @@ mod tests {
                     }),
                 }),
             );
+            let cmd = || Action::Exec {
+                argv: vec!["custom-tool".into(), "--version".into()],
+            };
+            let exec = command(&mut requests, &c, &c.hosts, owner, &id, cmd());
+            if expected {
+                let receipt = exec.unwrap();
+                let Work::Remote(job) =
+                    &requests.entries[receipt["operationId"].as_str().unwrap()].work
+                else {
+                    panic!("expected SSH command");
+                };
+                assert_eq!(job.capability, Capability::ExecRisk);
+                assert_eq!(job.summary["runtime"]["resource"]["cwd"], "/srv/project");
+                assert!(job.scope.task.is_some());
+            } else {
+                assert_eq!(exec.unwrap_err(), "denied");
+            }
             let path = "/srv/project/result.txt";
             let receipt = command(
                 &mut requests,
@@ -1545,6 +1627,21 @@ mod tests {
                 assert_eq!(receipt.unwrap_err(), "denied");
                 assert!(rx.try_recv().is_err());
             }
+            let endpoint = c.agent_access.agents[owner]
+                .resolve_login(&c.hosts[0], Some(login))
+                .unwrap();
+            c.agent_access
+                .agents
+                .get_mut(owner)
+                .unwrap()
+                .account_grant_mut(&endpoint)
+                .unwrap()
+                .directories
+                .clear();
+            assert_eq!(
+                command(&mut requests, &c, &c.hosts, owner, &id, cmd()).unwrap_err(),
+                "task_closed"
+            );
         }
     }
 }

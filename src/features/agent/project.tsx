@@ -22,7 +22,7 @@ const modes = ["read", "write", "build", "test"] as const;
 export type TaskSpec = Record<(typeof modes)[number], boolean> & {
   name: string;
   roots: string[];
-  minutes: number;
+  minutes: number | null;
   tool: string;
 };
 type Endpoint = { name: string; user: string; address: string; port: number };
@@ -36,7 +36,7 @@ export type ProjectTask = {
   control: string;
   pendingId?: string;
   runner?: string;
-  remainingSeconds: number;
+  remainingSeconds: number | null;
   files: string[];
   current?: { action: string; path: string };
   currentAge?: number;
@@ -195,7 +195,7 @@ export function Extension({
         ))}
       {after.minutes !== before.minutes && (
         <li>
-          {t("agentAccess.minutes")} · {before.minutes} → {after.minutes}
+          {t("agentAccess.minutes")} · {before.minutes ?? t("commands:review.unlimited")} → {after.minutes ?? t("commands:review.unlimited")}
         </li>
       )}
     </ul>

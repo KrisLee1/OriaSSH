@@ -11,6 +11,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio_util::sync::CancellationToken;
 
 mod files;
+pub(crate) use files::{opened_file_identity, publish_skill_update, remove_unchanged_file};
 #[cfg(windows)]
 mod windows_process;
 

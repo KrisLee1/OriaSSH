@@ -34,7 +34,7 @@ OriaSSH 通过可视化界面管理 SSH 隧道和远程服务，让你无需记�
 
 ## 开始之前
 
-首次打开时，可在欢迎设置中选择语言、主题、浅色或深色模式、应用图标及窗口按钮样式和位置；选择即时生效，完成后点击「开始使用」。这些偏好也可随时在「设置 → 通用」中修改。当前版本与功能记录见 [README](../README.md#版本记录)。
+首次打开时，可在欢迎设置中选择语言、主题、浅色或深色模式、应用图标及窗口按钮样式和位置；外观选择即时生效。「开启 CLI」和「添加 Skill」在新工作区默认选中。第三行直接显示安装目录，可点击右侧「更改目录」选择其他位置。完成欢迎设置后安装，默认位置为 `~/.agents/skills/oriassh/SKILL.md`。可单独取消添加 Skill，关闭 CLI 也会跳过安装。之后可在「设置 → 通用」调整外观，在「设置 → Agent 访问」管理 CLI 和 Skill。当前版本与功能记录见 [README](../README.md#版本记录)。
 
 准备好以下信息：
 
@@ -109,6 +109,10 @@ OriaSSH 通过可视化界面管理 SSH 隧道和远程服务，让你无需记�
 ## 使用本机 Agent CLI
 
 安装后可以直接告诉本机 Agent「用 OriaSSH 列出主机」或「用 OriaSSH 为开发机添加一个转发」。Windows 安装程序自动注册用户 PATH，macOS 若选用发布页提供的 PKG，会同时安装应用和终端命令。打开新终端或重新打开 Agent 即可输入 `oriassh`。用 DMG 将应用拖入「应用程序」后，OriaSSH 首次启用 CLI 时也会尝试注册命令；若系统目录需要管理员权限，在「设置 → Agent 访问」点击「启用终端命令」，完成系统授权即可。
+
+「Agent 活动」空白面板从上到下显示「开启 CLI」「添加 Skill」和「提示词」。在活动面板或「设置 → Agent 访问」点击「复制提示词」，将「使用 oriassh 做……」粘贴到本机 Agent 的对话里，把省略号换成要做的事。打开「开启 CLI」开关后可复制提示词或添加 Skill。Skill 添加成功后，两处均收起提示词，并提供「更改目录」和「移除 Skill」。移除成功后会重新显示提示词。当应用内置 Skill 有更新且已安装的文件仍是 OriaSSH 写入的原版时，两处都会显示「更新 Skill」，点击即可在原目录更新。若 Skill 文件已被修改，OriaSSH 会保留文件并提示路径。
+
+「添加 Skill」是可选操作，可帮助 Agent 根据任务判断何时使用 OriaSSH。默认安装到 `~/.agents/skills/oriassh/SKILL.md`，也可以选择 Agent 会读取的其他 Skills 目录。安装后可在设置中更改目录，OriaSSH 校验新副本后会清理旧位置中由它安装且未修改的副本。若 Agent 尚未发现 Skill，请重新打开 Agent。
 
 ```sh
 oriassh help
@@ -393,26 +397,29 @@ oriassh --agent Codex theme delete NEW_THEME_ID
 
 在项目授权目录的主机卡上，「清除已结束记录」清理当前 Agent 在这台主机上已结束的记录。接管后仍在运行的构建或测试可在结束后清理。目录授权继续有效。
 
-在「设置 → Agent 访问 → 选择身份 → 项目授权目录」找到目标主机，点「添加目录」。如果主机显示「尚未授权可用的 SSH 账户」，先到「SSH 操作权限 → 账户权限」为该 Agent 开放一个账户。浏览到项目文件夹后，点弹窗底部的「添加目录」。也可以直接告诉 Agent「在开发机的 /srv/myapp 修复测试」，首次使用时从桌面提醒选择「本次允许」或「始终允许」。
+在「设置 → Agent 访问 → 选择身份 → 项目授权目录」找到目标主机，点「添加目录」。如果主机显示「尚未授权可用的 SSH 账户」，先到「SSH 操作权限 → 账户权限」为该 Agent 开放一个账户。浏览到项目文件夹后，点弹窗底部的「添加目录」。也可以直接告诉 Agent「在开发机的 /srv/myapp 修复测试」，首次使用时从桌面提醒选择「本次允许」或「添加目录」。
 
 ```sh
 oriassh task open <host-id> /srv/myapp
 oriassh task list
 oriassh task read <task-id> /srv/myapp/src/main.c
 oriassh task write <task-id> /srv/myapp/src/main.c --file ./main.c --version <version>
+oriassh task exec <task-id> -- python3 --version
 oriassh task run <task-id> build
 oriassh task run <task-id> test --filter parser --verbose
 oriassh task status <task-id>
 oriassh task end <task-id>
 ```
 
-已添加的目录与其子目录可按主机权限直接打开。`task open HOST ROOT --name 名称` 仅设置任务名称，沿用该目录的操作权限和自动工具选择。`--actions`、`--tool` 和 `--minutes` 可显式指定任务范围、工具和时长。目录会话默认 60 分钟，可设为 1 到 480 分钟。允许使用项目目录时，Agent 知道主机 ID 和目录路径即可发起一次包含当前 SSH 路线和目录的请求。隔离构建和测试随读取权限启用。若 SSH 需要凭证或首次核对指纹，从桌面提示继续。CLI 启动完成后，`ready.result.taskId` 是本次会话的操作 ID。通过桌面添加或选择「始终允许」的目录会保留，CLI 会话结束后可重新打开。可在 `host list` 的 `projectDirectories` 查看已添加的项目目录。
+已添加的目录与其子目录可按主机权限直接打开。`task open HOST ROOT --name 名称` 仅设置任务名称，沿用该目录的操作权限和自动工具选择。`--actions`、`--tool` 和 `--minutes` 可显式指定任务范围、工具和时长。项目会话默认不限时。需要限时时可通过 `--minutes` 指定 1 到 480 分钟。允许使用项目目录时，Agent 知道主机 ID 和目录路径即可发起一次包含当前 SSH 路线和目录的请求。隔离构建和测试随读取权限启用。若 SSH 需要凭证或首次核对指纹，从桌面提示继续。CLI 启动完成后，`ready.result.taskId` 是本次会话的操作 ID。首次请求时，选择「添加目录」可记住该 Agent 在所选主机、SSH 账户及路线上的目录授权。后续会话可以更换构建工具或时长，目录会保留直到撤销授权。选择「本次允许」仅开放当前会话。可在 `host list` 的 `projectDirectories` 查看已添加的项目目录。
 
 授权绑定当前 SSH 账号及跳板路线。移除目录会撤销失去覆盖的活动会话，删除主机会清理对应授权。
 
 文件操作和构建默认返回最终结果。若使用 `--no-wait`，可用 `task wait <task-id> <id>` 取得结果。读取返回 Base64 数据、版本及可选的下一页偏移量。新建文件省略 `--version`。覆盖时提交读取所得版本，遇到 `version_conflict` 时先重新读取并合并。再次覆盖仍会校验版本。「完全托管」按生效的写入权限执行，其他模式会在桌面列出路径、写入字节数和目标版本供确认。单次读取 32 KiB，每次写入最多 256 KiB。运行期间可用 `task status` 查看最近输出和已改动路径。
 
-构建需要远端系统 Python 3、项目工具链，以及可用的 Linux Bubblewrap 或 macOS sandbox-exec。构建器复制当前项目，在离线副本中执行 `make build/test`、`cargo build/test` 或 `npm run build/test`，任务缓存与其他任务隔离。默认按项目中的 Cargo.toml、package.json、Makefile 系列文件识别工具，在多工具项目中也可用 `task run … --tool make|cargo|npm` 指定。工具从系统路径及 `/opt/oriassh-toolchain/bin` 查找。项目需预备离线依赖。副本上限为 5 万个条目、512 MiB，跳过符号链接以及 .git、.ssh 等元数据目录。写入和删除要求目标父目录仅由可信账号管理。Make 和 npm 脚本可读取 `ORIA_TEST_FILTER` 与 `VERBOSE`，Cargo 测试接收筛选参数。可加 `--artifact <相对文件名>` 在成功回执中取回 256 KiB 以内的产物，再用任务写入命令保存。隔离环境不可用时仍可编辑文件，也可通过原有的 `exec` 逐次申请执行。
+`task exec TASK -- PROGRAM [ARG ...]` 在会话的首个项目目录中执行程序，可使用该 SSH 账户允许的工具。诊断命令、固定命令及其他命令沿用该账户的执行规则，待批准、拒绝和操作结果与 `oriassh exec` 一致。
+
+隔离构建需要远端系统 Python 3、项目工具链，以及可用的 Linux Bubblewrap 或 macOS sandbox-exec。构建器复制当前项目，在离线副本中执行 `make build/test`、`cargo build/test` 或 `npm run build/test`，任务缓存与其他任务隔离。默认按项目中的 Cargo.toml、package.json、Makefile 系列文件识别工具，在多工具项目中也可用 `task run … --tool make|cargo|npm` 指定。工具从系统路径及 `/opt/oriassh-toolchain/bin` 查找。项目需预备离线依赖。副本上限为 5 万个条目、512 MiB，跳过符号链接以及 .git、.ssh 等元数据目录。写入和删除要求目标父目录仅由可信账号管理。Make 和 npm 脚本可读取 `ORIA_TEST_FILTER` 与 `VERBOSE`，Cargo 测试接收筛选参数。可加 `--artifact <相对文件名>` 在成功回执中取回 256 KiB 以内的产物，再用任务写入命令保存。隔离环境不可用时仍可编辑文件，也可通过原有的 `exec` 逐次申请执行。
 
 CLI 如需在同一会话打开多个项目或扩展已有会话，使用 `task open <host-id> --file scope.json` 和 `task extend <task-id> --file scope.json`。文件包含完整目标范围，例如 `{"name":"修复测试","roots":["/srv/myapp"],"read":true,"write":true,"build":true,"test":true,"tool":"make","minutes":90}`。桌面展示新增目录、动作和延长的时间。扩权沿用原任务 ID。
 

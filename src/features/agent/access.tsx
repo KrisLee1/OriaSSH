@@ -1,4 +1,4 @@
-import { ServerPlusIcon } from "lucide-react";
+import { ServerIcon, ServerPlusIcon } from "lucide-react";
 import { serviceActionLabel } from "@/features/commands/command-model";
 import { directProtocols } from "@/features/commands/direct-protocol";
 import { activityResourceIcon, type ActivityTarget } from "./activity-icon";
@@ -17,7 +17,15 @@ import {
 } from "@/features/hosts/login-identities";
 import { RemoteFolderPicker } from "@/features/files/remote-folder-picker";
 import { HostIcon } from "@/features/hosts/host-icon";
-import { CapabilityExamples } from "./capability-examples";
+import { CapabilityExamples, CliLinkAction } from "./capability-examples";
+import {
+  AgentPromptRow,
+  AgentSkillDialog,
+  AgentSkillRow,
+  AgentSkillSetting,
+  refreshAgentSkill,
+  useSkillSnapshot,
+} from "./onboarding";
 import { PageEmptyState } from "@/components/page-empty-state";
 import "./agent-access.css";
 import { useAgentThemeQueue } from "./theme";
@@ -325,6 +333,7 @@ export interface RuntimeScope {
     proxyBrowser?: string;
     project?: TaskSpec;
     workspace?: boolean;
+    directoryGranted?: boolean;
     kind?: string;
     bindAddress?: string;
     bindPort?: number;
@@ -581,6 +590,9 @@ const useAccess = create<{
 export function useTerminalAgents() {
   return useAccess(s => s.data?.enabled ? s.data.agents : undefined);
 }
+export function useAgentCliEnabled() {
+  return useAccess(s => s.data?.enabled);
+}
 // Store transitions at event receipt, including starts and stops delivered in one
 // React batch. Keep only the most recent display receipt per identity in memory.
 function receiveActivity(next?: ConfigActivity) {
@@ -696,29 +708,32 @@ function CommandCard({
   );
 }
 
-function ProjectReviewScope({ spec, target, showDuration = true, firstAccess = false }: {
+function ProjectReviewScope({ spec, target, directory = false }: {
   spec: TaskSpec;
   target?: Summary["target"];
-  showDuration?: boolean;
-  firstAccess?: boolean;
+  directory?: boolean;
 }) {
   const { t } = useTranslation("tunnel");
   const actions = (["read", "write", "build", "test"] as const)
     .filter(action => spec[action])
     .map(action => t("agentAccess." + action));
   return (
-    <div className="grid min-w-0 gap-1.5 text-xs">
-      {target && <span className="text-muted-foreground">{endpointLabel(target)}</span>}
-      <strong className="break-words" dir="auto">{spec.name}</strong>
-      <ul className="grid gap-1" aria-label={t("agentAccess.directoryAccess")}>
-        {spec.roots.map(root => <li key={root} className="rounded bg-muted px-2 py-1">
-          <code className="break-all" dir="ltr">{root}</code>
-        </li>)}
+    <div className="grid min-w-0 gap-2 text-sm">
+      {target && <span className="break-words text-muted-foreground">{endpointLabel(target)}</span>}
+      {!directory && <strong className="break-words" dir="auto">{spec.name}</strong>}
+      <ul className="grid min-w-0 gap-1" aria-label={t("agentAccess.directoryAccess")}>
+        {spec.roots.map(root => (
+          <li key={root} className="flex min-w-0 items-start gap-2 rounded-md bg-muted px-3 py-2">
+            <FolderIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+            <code className="min-w-0 select-text wrap-anywhere" dir="ltr">{root}</code>
+          </li>
+        ))}
       </ul>
-      <span>{actions.join(" · ")}{showDuration && ` · ${t("agentAccess.durationMinutes", { n: spec.minutes })}`}</span>
-      {spec.tool && spec.tool !== "auto" && <code className="break-all" dir="ltr">{spec.tool}</code>}
-      <span className="text-muted-foreground">
-        {t(firstAccess ? "agentAccess.projectAccessNotice" : "agentAccess.directoryNotice")}
+      <span className="text-xs text-muted-foreground">
+        {actions.join(" · ")}
+        {!directory && <>{spec.minutes != null && <> · {t("agentAccess.durationMinutes", { n: spec.minutes })}</>}
+          {spec.tool && spec.tool !== "auto" && <> · <code dir="ltr">{spec.tool}</code></>}
+        </>}
       </span>
     </div>
   );
@@ -784,7 +799,7 @@ function ScopeSummary({
     const { cap, resource, route } = summary.runtime;
     const actionLabel = agentServiceActionLabel(resource.action, resource.label);
     if (resource.project) {
-      return <ProjectReviewScope spec={resource.project} target={summary.target} showDuration={!resource.workspace} />;
+      return <ProjectReviewScope spec={resource.project} target={summary.target} directory={resource.workspace} />;
     }
     return (
       <div className="grid gap-1 break-words text-xs">
@@ -1336,6 +1351,7 @@ function Actions({ request }: { request: Pending }) {
       </div>
     );
   }
+  const directory = request.summary?.runtime?.resource.workspace;
   const choices =
     request.kind === "pair"
       ? ["pair", "deny"]
@@ -1366,7 +1382,7 @@ function Actions({ request }: { request: Pending }) {
           onClick={() => void decide(choice === "pair" ? "once" : choice === "always" && request.allHosts ? "alwaysAllHosts" : choice)}
         >
           {t(
-            `agentAccess.${choice === "always" && request.allHosts ? "alwaysAllHosts" : choice === "always" && isCanvasRequest(request) ? "alwaysLayout" : choice === "deny" ? "reject" : choice === "pair" && !request.code ? "admit" : choice}`,
+            `agentAccess.${choice === "always" && request.allHosts ? "alwaysAllHosts" : choice === "always" && directory ? "addRoot" : choice === "always" && isCanvasRequest(request) ? "alwaysLayout" : choice === "deny" ? "reject" : choice === "pair" && !request.code ? "admit" : choice}`,
           )}
         </Button>
       ))}
@@ -1381,7 +1397,7 @@ function RequestBody({ request }: { request: Pending }) {
   const host = request.kind === "hosts" && request.candidates?.length === 1
     ? request.candidates[0]
     : undefined;
-  const scopedRule = request.kind === "approval" && runtime?.decision && request.canRemember && targetName
+  const scopedRule = request.kind === "approval" && runtime?.decision && !runtime.resource.workspace && request.canRemember && targetName
     ? [
         targetName,
         runtime.cap === "runservice"
@@ -1615,6 +1631,10 @@ export function AgentNotifications({ workspace }: { workspace: Snapshot }) {
         void refresh();
       }
     }, { target: "main" });
+    const skillListening = listen("agent-skill-changed", () => {
+      if (active) void refreshAgentSkill();
+    }, { target: "main" });
+    void skillListening.catch(() => {});
     void Promise.all([listening, configListening, logListening])
       .then(() => {
         if (active) void refresh();
@@ -1627,6 +1647,7 @@ export function AgentNotifications({ workspace }: { workspace: Snapshot }) {
       void listening.then((stop) => stop()).catch(() => {});
       void configListening.then((stop) => stop()).catch(() => {});
       void logListening.then((stop) => stop()).catch(() => {});
+      void skillListening.then((stop) => stop()).catch(() => {});
     };
   }, []);
   useEffect(() => {
@@ -1749,6 +1770,8 @@ function HostListReview({ request }: { request: Pending }) {
   const [busy, setBusy] = useState(false);
   const cancel = useRef<HTMLButtonElement>(null);
   const candidates = request.candidates ?? [];
+  const project = request.project;
+  const rememberAllHosts = !project && request.allHosts;
   const selected = candidates
     .filter((host) => checked.includes(host.id))
     .map((host) => host.id);
@@ -1776,24 +1799,19 @@ function HostListReview({ request }: { request: Pending }) {
         request.name,
         request.alias,
         request.forwardName,
-        request.operationCapability && t("agentAccess." + request.operationCapability),
+        !project && request.operationCapability && t("agentAccess." + request.operationCapability),
       ]
         .filter(Boolean)
         .join(" · ")}
       close={closeReview}
       initialFocus={cancel}
     >
+      {project && <ProjectReviewScope spec={project.spec} directory />}
       <fieldset className="grid min-w-0 gap-2">
-        <legend className="mb-2 text-sm text-muted-foreground">
-          {t(
-            request.project
-              ? "agentAccess.projectReviewAccount"
-              : request.adding
-                ? "agentAccess.selectDiscoveredHosts"
-                : "agentAccess.selectHosts",
-          )}
+        <legend className={project ? "sr-only" : "mb-2 text-sm text-muted-foreground"}>
+          {t(project ? "agentAccess.accountAccess" : request.adding ? "agentAccess.selectDiscoveredHosts" : "agentAccess.selectHosts")}
         </legend>
-        <div className="grid max-h-64 gap-2 overflow-auto overscroll-contain rounded-md border border-border p-2">
+        <div className={project ? "grid min-w-0 gap-2" : "grid max-h-64 gap-2 overflow-auto overscroll-contain rounded-md border border-border p-2"}>
           {candidates.map(host => {
             const choices = host.accountChoices ?? [];
             const loginId = accounts[host.id] ?? host.selectedLogin;
@@ -1804,31 +1822,35 @@ function HostListReview({ request }: { request: Pending }) {
               const duplicate = choices.some(other => other.id !== choice.id && other.label === choice.label && other.user === choice.user);
               return { value: choice.id, label: duplicate ? label + " · " + choice.id : label };
             });
+            const destination = (
+              <span className="min-w-0 break-words">
+                {endpointLabel(endpoint)}
+                {!!host.jumps?.length && (
+                  <span className="mt-1 block text-muted-foreground">
+                    {t("agentAccess.hostVia", { route: host.jumps.map(endpointLabel).join(" → ") })}
+                  </span>
+                )}
+              </span>
+            );
             return (
               <div key={host.id} className="grid min-w-0 gap-1">
-                <Label className="flex items-center gap-2 py-1">
-                  <Checkbox
-                    disabled={busy || !!request.fixedHosts}
-                    checked={checked.includes(host.id)}
-                    onCheckedChange={(yes) =>
-                      setChecked((before) =>
-                        yes
-                          ? [...before, host.id]
-                          : before.filter((id) => id !== host.id),
-                      )
-                    }
-                  />
-                  <span className="min-w-0 break-words">
-                    {endpointLabel(endpoint)}
-                    {!!host.jumps?.length && (
-                      <span className="mt-1 block text-muted-foreground">
-                        {t("agentAccess.hostVia", {
-                          route: host.jumps.map(endpointLabel).join(" → "),
-                        })}
-                      </span>
-                    )}
-                  </span>
-                </Label>
+                {project && request.fixedHosts ? (
+                  <div className="flex min-w-0 items-start gap-2 text-sm">
+                    <ServerIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                    {destination}
+                  </div>
+                ) : (
+                  <Label className="flex items-center gap-2 py-1">
+                    <Checkbox
+                      disabled={busy || !!request.fixedHosts}
+                      checked={checked.includes(host.id)}
+                      onCheckedChange={(yes) =>
+                        setChecked((before) => yes ? [...before, host.id] : before.filter((id) => id !== host.id))
+                      }
+                    />
+                    {destination}
+                  </Label>
+                )}
                 {options.length > 1 && (
                   <div className="ms-6 min-w-0">
                     <Select
@@ -1859,43 +1881,37 @@ function HostListReview({ request }: { request: Pending }) {
           </small>
         )}
       </fieldset>
-      {request.project && <ProjectReviewScope spec={request.project.spec} firstAccess />}
+      {project && request.canRemember !== false && (
+        <p className="text-xs text-muted-foreground">{t("agentAccess.projectAccessNotice")}</p>
+      )}
       <ModalActions className="flex-wrap">
-        <Button
-          ref={cancel}
-          variant="ghost"
-          disabled={busy}
-          onClick={closeReview}
-        >
-          {t("cancel")}
-        </Button>
-        <Button
-          variant="ghost"
-          disabled={busy}
-          onClick={() => void submit("deny")}
-        >
+        {!project && (
+          <Button ref={cancel} variant="ghost" disabled={busy} onClick={closeReview}>{t("cancel")}</Button>
+        )}
+        <Button ref={project ? cancel : undefined} variant="ghost" disabled={busy} onClick={() => void submit("deny")}>
           {t("agentAccess.reject")}
         </Button>
-        {!request.adding && request.canRemember !== false && (
-          <Button
-            variant="outline"
-            className={request.allHosts ? "text-destructive" : undefined}
-            disabled={busy || !(request.allHosts ? candidates.length : selected.length)}
-            onClick={() => void submit(request.allHosts ? "alwaysAllHosts" : "always")}
-          >
-            {t(request.allHosts ? "agentAccess.alwaysAllHosts" : "agentAccess.always")}
+        {project && (
+          <Button variant={request.canRemember === false ? "default" : "outline"} disabled={busy || !selected.length}
+            onClick={() => void submit("once")}>
+            {t("agentAccess.once")}
           </Button>
         )}
-        <Button
-          disabled={busy || !selected.length}
-          onClick={() => void submit("once")}
-        >
-          {t(
-            request.adding
-              ? "agentAccess.addDiscoveredHosts"
-              : "agentAccess.once",
-          )}
-        </Button>
+        {!request.adding && request.canRemember !== false && (
+          <Button
+            variant={project ? "default" : "outline"}
+            className={rememberAllHosts ? "text-destructive" : undefined}
+            disabled={busy || !(rememberAllHosts ? candidates.length : selected.length)}
+            onClick={() => void submit(rememberAllHosts ? "alwaysAllHosts" : "always")}
+          >
+            {t(project ? "agentAccess.addRoot" : rememberAllHosts ? "agentAccess.alwaysAllHosts" : "agentAccess.always")}
+          </Button>
+        )}
+        {!project && (
+          <Button disabled={busy || !selected.length} onClick={() => void submit("once")}>
+            {t(request.adding ? "agentAccess.addDiscoveredHosts" : "agentAccess.once")}
+          </Button>
+        )}
       </ModalActions>
     </Modal>
   );
@@ -2364,7 +2380,9 @@ export function useAgentCanvas(
 
 export function AgentActivity({ workspace, onSettings }: { workspace: Snapshot; onSettings: () => void }) {
   const [open, setOpen] = useState(false);
+  const [skillDialog, setSkillDialog] = useState(false);
   const data = useAccess((s) => s.data);
+  useEffect(() => { if (!data?.enabled) setSkillDialog(false); }, [data?.enabled]);
   const configActivity = useAccess((s) => s.configActivity);
   const recentCalls = useAccess((s) => s.recentCalls);
   const observed = useObservedCommands(s => s.items);
@@ -2480,6 +2498,9 @@ export function AgentActivity({ workspace, onSettings }: { workspace: Snapshot; 
     return activityResourceIcon(workspace, target);
   }
   const hasActivity = rows.size > 0;
+  const { snapshot: skill, failed: skillFailed } = useSkillSnapshot(desktop && open && !hasActivity);
+  const cliLink = data?.cliLink;
+  const cliNeedsLink = cliLink === "install" || cliLink === "occupied";
   const label = t("agentAccess.activityCount", { tasks: activeCount, pending: pending.length });
   const risk = pending[0]?.risk;
   function waitingFor(decision?: Pending, operation?: RunningOperation): ActivityWait | undefined {
@@ -2490,7 +2511,10 @@ export function AgentActivity({ workspace, onSettings }: { workspace: Snapshot; 
       return operation.transferPhase === "conflict" ? "transferConflict" : "transferPaused";
   }
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={(next, event) => {
+      if (skillDialog) event.cancel();
+      else setOpen(next);
+    }}>
       <PopoverTrigger
         render={
           <Button
@@ -2544,13 +2568,23 @@ export function AgentActivity({ workspace, onSettings }: { workspace: Snapshot; 
             <BoltIcon aria-hidden="true" />
           </Button>
         </div>
-        {!hasActivity && (
-          <PageEmptyState
-            compact
-            icon={<BotMessageSquareIcon />}
-            title={t("agentAccess.noActivity")}
-          />
-        )}
+        {!hasActivity && (data ? (
+          <ItemGroup data-agent-onboarding="" className="gap-0 divide-y divide-border-strong/15">
+            <div role="listitem" data-agent-onboarding-row="cli">
+              <Toggle
+                name={t("agentAccess.enable")}
+                value={data.enabled}
+                update={(enabled) => void edit("enable", { enabled })}
+              />
+              {data.enabled && !data.available && <p className="px-3 pb-2 text-xs" role="status">{t("agentAccess.unavailable")}</p>}
+              {data.enabled && data.available && cliNeedsLink && (
+                <div className="px-3 pb-2"><CliLinkAction link={cliLink} onInstall={refresh} /></div>
+              )}
+            </div>
+            <AgentSkillRow disabled={!data.enabled} snapshot={skill} failed={skillFailed} onOpen={() => setSkillDialog(true)} />
+            <AgentPromptRow disabled={!data.enabled} />
+          </ItemGroup>
+        ) : <PageEmptyState compact icon={<BotMessageSquareIcon />} title={t("agentAccess.noActivity")} />)}
         {hasActivity && (
           <ul className="grid gap-2">
             {Array.from(rows, ([owner, { decision, operation, task, invocation, shell, recent }]) => {
@@ -2609,6 +2643,7 @@ export function AgentActivity({ workspace, onSettings }: { workspace: Snapshot; 
           </ul>
         )}
       </PopoverContent>
+      {skillDialog && data?.enabled && skill && <AgentSkillDialog snapshot={skill} close={() => setSkillDialog(false)} />}
     </Popover>
   );
 }
@@ -3523,6 +3558,8 @@ export function AgentAccess({
                   value={data.enabled}
                   update={(enabled) => void edit("enable", { enabled })}
                 />
+                <AgentSkillSetting disabled={!data.enabled} />
+                <AgentPromptRow disabled={!data.enabled} />
                 {data.enabled && data.available && (
                   <CapabilityExamples
                     command={data.startCommand}

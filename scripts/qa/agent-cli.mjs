@@ -451,6 +451,12 @@ async function stage(name) {
       const source = Buffer.from("build test:\n\t@echo 'isolated result' > generated\n");
       run(["file", "write", devHost, file, "--file", "-"], "completed", source);
       layeredTask = run(["task", "open", devHost, readRoot, "--login", isolatedLogin(devHost)], "ready").result.taskId;
+      const session = run(["task", "status", layeredTask], "ok").task;
+      assert.equal(session.remainingSeconds, null);
+      const fixed = run(["task", "exec", layeredTask, "--", "/usr/bin/printf", "fixed"], "completed");
+      assert.equal(fixed.result.stdout.data, "fixed");
+      const pending = run(["task", "exec", layeredTask, "--", "/bin/pwd"], "waiting_for_approval");
+      run(["operation", "cancel", pending.operationId], "cancelled");
       buildAndDownload(layeredTask, "regular-artifact.bin", "isolated result\n");
       return {};
     }
@@ -520,7 +526,7 @@ async function stage(name) {
       return {};
     }
     case "layeredFirstProject": {
-      const receipt = await startWaiting(["task", "open", setupHost, readRoot], "waiting_for_approval", layeredProfile);
+      const receipt = await startWaiting(["task", "open", setupHost, readRoot, "--tool", "npm", "--minutes", "30"], "waiting_for_approval", layeredProfile);
       layeredFirstId = receipt.operationId;
       return receipt;
     }
@@ -1642,7 +1648,7 @@ async function stage(name) {
     case "taskOpen":
       taskId = invoke(
         "alpha",
-        ["task", "open", hostId, readRoot],
+        ["task", "open", hostId, readRoot, "--minutes", "60"],
         "waiting_for_approval",
       ).operationId;
       return { id: taskId };
@@ -1892,6 +1898,10 @@ async function stage(name) {
       return {};
     case "complete":
       return {};
+    case "welcomeInstalled":
+      assert.equal(fs.readFileSync(path.join(profile, ".agents", "skills", "oriassh", "SKILL.md"), "utf8"),
+        fs.readFileSync("src-tauri/resources/oriassh/SKILL.md", "utf8"));
+      return {};
     default:
       throw Error("unexpected QA step");
   }
@@ -2048,6 +2058,7 @@ try {
       JSON.stringify(runtime) +
       "; const permissionsQA=" +
       JSON.stringify(permissions) +
+      "; const welcomeQA=" + JSON.stringify(process.argv.includes("--welcome")) +
       "; const layeredPermissionsQA=" +
       JSON.stringify(layeredPermissions) +
       "; const posixRemoteQA=" +

@@ -4,6 +4,7 @@ pub(crate) mod config_activity;
 mod draft;
 mod icon;
 mod local;
+pub(crate) use local::{opened_file_identity, publish_skill_update, remove_unchanged_file};
 mod local_terminal;
 mod permissions;
 pub(crate) mod remote;
@@ -222,7 +223,7 @@ struct Agent {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     account_policies: BTreeMap<String, permissions::AccountScope>,
     #[serde(skip)]
-    temporary_accounts: BTreeMap<String, (Instant, permissions::AccountScope)>,
+    temporary_accounts: BTreeMap<String, permissions::TemporaryAccount>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     create_override: Option<Mode>,
     #[serde(default)]
@@ -3202,7 +3203,7 @@ pub(crate) fn dispatch(
             | Command::TaskOpenDirectory { .. }
             | Command::TaskOpenDirectoryAs { .. }
             | Command::Task {
-                request: remote::project::Action::Terminal,
+                request: remote::project::Action::Terminal | remote::project::Action::Exec { .. },
                 ..
             }
             | Command::TerminalOpen { .. }
@@ -4300,6 +4301,7 @@ fn run(state: &AppState, owner: &str, cmd: Command) -> Result<Value, String> {
             remote::Target::Exec {
                 host,
                 argv,
+                project: None,
                 login: None,
             },
         ),
@@ -4311,6 +4313,7 @@ fn run(state: &AppState, owner: &str, cmd: Command) -> Result<Value, String> {
             remote::Target::Exec {
                 host,
                 argv,
+                project: None,
                 login: Some(login),
             },
         ),

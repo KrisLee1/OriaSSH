@@ -2,6 +2,7 @@ mod activity;
 pub mod agent_cli_commands;
 #[cfg(target_os = "macos")]
 mod agent_cli_link;
+mod agent_skill;
 pub mod agent_transport;
 mod app;
 mod application_icon;
@@ -66,10 +67,15 @@ pub fn run() {
             let directory = app.path().app_data_dir()?;
             // Debug validation can use an isolated profile without touching the user's data.
             #[cfg(debug_assertions)]
-            let directory = std::env::var_os("ORIASSH_TEST_DATA_DIR")
+            let test_directory = std::env::var_os("ORIASSH_TEST_DATA_DIR")
                 .or_else(|| std::env::var_os("ORIATUNNEL_TEST_DATA_DIR"))
-                .map(std::path::PathBuf::from)
-                .unwrap_or(directory);
+                .map(std::path::PathBuf::from);
+            let user_home = dirs::home_dir();
+            #[cfg(debug_assertions)]
+            let (directory, user_home) = match test_directory {
+                Some(path) => (path.clone(), Some(path)),
+                None => (directory, user_home),
+            };
             app.manage(native_message::NativeLanguageState::load(&directory));
             let path = directory.join("connections.json");
             let protocol_launch = endpoint.is_some();
@@ -89,6 +95,7 @@ pub fn run() {
             };
             app.manage(instance);
             app.manage(saved_commands::Store::new(&directory));
+            app.manage(agent_skill::Store::new(&directory, user_home.as_deref()));
             app.manage(Arc::new(app::AppState::load(path).map_err(|error| {
                 std::io::Error::other(native_message::render_in_language(
                     &error,
@@ -213,6 +220,11 @@ pub fn run() {
                 app::agent::agent_snapshot,
                 #[cfg(target_os = "macos")]
                 agent_cli_link::install_cli_link,
+                agent_skill::agent_skill_snapshot,
+                agent_skill::agent_skill_pick_directory,
+                agent_skill::agent_skill_install,
+                agent_skill::agent_skill_remove,
+                agent_skill::agent_skill_update,
                 app::agent::theme::agent_theme_claim,
                 app::agent::agent_desktop_finish,
                 app::agent::canvas::agent_canvas_claim,

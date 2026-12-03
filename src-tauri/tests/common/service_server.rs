@@ -294,7 +294,17 @@ impl server::Handler for Fixture {
         } else {
             None
         };
+        let quoted_root = format!(
+            "'{}'",
+            root.display()
+                .to_string()
+                .replace(char::from(39), r#"'"'"'"#)
+        );
+        let project_printf = format!(
+            "cd -P {quoted_root} && [ \"$(pwd -P)\" = {quoted_root} ] && '/usr/bin/printf' 'fixed'"
+        );
         let script = match command {
+            cmd if cmd == project_printf.as_bytes() => project_printf,
             c if scoped => String::from_utf8(c.to_vec()).unwrap(),
             b"'fixture-once' '--json' '--help'" => {
                 "printf 'once-ok'; printf 'once-error' >&2; exit 7".into()
