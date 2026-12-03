@@ -51,26 +51,26 @@ Après installation, exécutez `oriassh help` pour consulter les commandes. [Gui
 
 ## Télécharger et installer
 
-Les liens vers les paquets 2.1.0 seront actifs dès la publication. Pour installer la version actuellement disponible, consultez la page [Dernière version publique](https://github.com/KrisLee1/OriaSSH/releases/latest).
+Les liens vers les paquets 2.2.0 seront actifs dès la publication. Pour installer la version actuellement disponible, consultez la page [Dernière version publique](https://github.com/KrisLee1/OriaSSH/releases/latest).
 
-| Plateforme | Paquet v2.1.0 | Installation |
+| Plateforme | Paquet v2.2.0 | Installation |
 | --- | --- | --- |
-| macOS | [Apple Silicon](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_aarch64.dmg) · [Intel](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_x64.dmg) | Ouvrez l’image disque et glissez OriaSSH dans Applications. |
-| Windows | [x64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_x64-setup.exe) · [ARM64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_arm64-setup.exe) | Exécutez le programme d’installation et suivez les instructions. |
+| macOS | [Apple Silicon](https://github.com/KrisLee1/OriaSSH/releases/download/v2.2.0/OriaSSH_2.2.0_aarch64.dmg) · [Intel](https://github.com/KrisLee1/OriaSSH/releases/download/v2.2.0/OriaSSH_2.2.0_x64.dmg) | Ouvrez l’image disque et glissez OriaSSH dans Applications. |
+| Windows | [x64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.2.0/OriaSSH_2.2.0_x64-setup.exe) · [ARM64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.2.0/OriaSSH_2.2.0_arm64-setup.exe) | Exécutez le programme d’installation et suivez les instructions. |
 
 ### Historique des versions
 
-**v2.1.0** simplifie la configuration de la CLI, permet d’installer le Skill OriaSSH et améliore les autorisations des dossiers de projet ainsi que l’enregistrement des fichiers texte sous Windows.
+**v2.2.0** Les fiches de service sont gérées par hôte. Vous pouvez définir un mode d’approbation par défaut commun pour un agent. La CLI peut démarrer une redirection sur l’interface de bouclage et ouvrir un service enregistré en une seule demande.
 
-[Notes de version (chinois)](../releases/v2.1.0.md) · [Toutes les versions](https://github.com/KrisLee1/OriaSSH/releases)
+[Notes de version (chinois)](../releases/v2.2.0.md) · [Toutes les versions](https://github.com/KrisLee1/OriaSSH/releases)
 
 ## Prise en main
 
 Dans cet exemple, un service web est déjà en cours d’exécution sur le port 3000 du serveur SSH.
 
 1. Ouvrez OriaSSH et choisissez **Ajouter un hôte**. Sélectionnez un hôte détecté dans la configuration SSH ou saisissez ses informations manuellement. La détection lit uniquement la configuration ; elle ne se connecte pas automatiquement.
-2. Faites glisser le pointeur du bord de la fiche de l’ordinateur local vers une zone vide de la carte. Sélectionnez l’hôte et la redirection locale (L). Utilisez `127.0.0.1:13000` pour l’écoute locale et `127.0.0.1:3000` pour la cible sur le serveur SSH.
-3. Choisissez **Enregistrer et démarrer**, authentifiez-vous lorsque l’application le demande et vérifiez l’empreinte du serveur lors de la première connexion. Dès que la règle indique **En écoute**, ouvrez `http://127.0.0.1:13000` dans votre navigateur local.
+2. Cliquez sur **+** sur la fiche de l’hôte et ajoutez un service HTTP sur le port `3000`. Reliez la fiche du service à l’ordinateur local en faisant glisser le pointeur pour créer une redirection locale (L). Modifiez-la via le badge L de la fiche. Utilisez `127.0.0.1:3000` comme cible et `127.0.0.1:13000` comme adresse d’écoute locale fixe.
+3. Enregistrez et démarrez la redirection. Vérifiez l’empreinte du serveur et authentifiez-vous lorsque l’application vous le demande. Dès que la règle indique **En écoute**, ouvrez `http://127.0.0.1:13000` dans votre navigateur local.
 
 La prochaine fois, démarrez la règle enregistrée. Si la page ne s’ouvre pas, vérifiez que le service distant fonctionne sur le port cible. [guide de dépannage (chinois)](../USAGE.md#查看状态与排查问题)
 

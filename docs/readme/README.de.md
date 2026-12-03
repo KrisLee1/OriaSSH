@@ -51,26 +51,26 @@ Nach der Installation zeigt `oriassh help` die verfügbaren Befehle. [Agent-CLI-
 
 ## Herunterladen und installieren
 
-Die Links zu den Installationspaketen für 2.1.0 werden mit der Veröffentlichung verfügbar. Bereits veröffentlichte Pakete finden Sie unter [Aktuelle öffentliche Version](https://github.com/KrisLee1/OriaSSH/releases/latest).
+Die Links zu den Installationspaketen für 2.2.0 werden mit der Veröffentlichung verfügbar. Bereits veröffentlichte Pakete finden Sie unter [Aktuelle öffentliche Version](https://github.com/KrisLee1/OriaSSH/releases/latest).
 
-| Plattform | Installationspaket v2.1.0 | Installation |
+| Plattform | Installationspaket v2.2.0 | Installation |
 | --- | --- | --- |
-| macOS | [Apple Silicon](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_aarch64.dmg) · [Intel](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_x64.dmg) | Öffnen Sie das Image und ziehen Sie OriaSSH in den Ordner „Programme“. |
-| Windows | [x64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_x64-setup.exe) · [ARM64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_arm64-setup.exe) | Führen Sie das Installationsprogramm aus und folgen Sie dem Assistenten. |
+| macOS | [Apple Silicon](https://github.com/KrisLee1/OriaSSH/releases/download/v2.2.0/OriaSSH_2.2.0_aarch64.dmg) · [Intel](https://github.com/KrisLee1/OriaSSH/releases/download/v2.2.0/OriaSSH_2.2.0_x64.dmg) | Öffnen Sie das Image und ziehen Sie OriaSSH in den Ordner „Programme“. |
+| Windows | [x64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.2.0/OriaSSH_2.2.0_x64-setup.exe) · [ARM64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.2.0/OriaSSH_2.2.0_arm64-setup.exe) | Führen Sie das Installationsprogramm aus und folgen Sie dem Assistenten. |
 
 ### Versionsverlauf
 
-**v2.1.0** vereinfacht die Einrichtung der Agent CLI, ermöglicht die Installation des OriaSSH Skills und verbessert Projektordnerberechtigungen sowie das Speichern von Textdateien unter Windows.
+**v2.2.0** Dienstkarten werden pro Host verwaltet. Für einen Agenten lässt sich ein gemeinsamer Standard für Genehmigungen festlegen. Die CLI kann mit einer Anfrage eine Loopback-Weiterleitung starten und einen gespeicherten Dienst öffnen.
 
-[Versionshinweise (Chinesisch)](../releases/v2.1.0.md) · [Alle Versionen](https://github.com/KrisLee1/OriaSSH/releases)
+[Versionshinweise (Chinesisch)](../releases/v2.2.0.md) · [Alle Versionen](https://github.com/KrisLee1/OriaSSH/releases)
 
 ## Schnellstart
 
 In diesem Beispiel läuft auf dem SSH-Server bereits ein Webdienst auf Port 3000.
 
 1. Öffnen Sie OriaSSH und wählen Sie **Host hinzufügen**. Wählen Sie einen aus der SSH-Konfiguration gefundenen Host oder geben Sie seine Daten manuell ein. Die Hostsuche liest nur die Konfiguration und stellt keine automatische Verbindung her.
-2. Ziehen Sie vom Rand der Karte des lokalen Computers auf eine freie Stelle. Wählen Sie den Host und die lokale Weiterleitung (L). Tragen Sie lokal `127.0.0.1:13000` und als Ziel auf dem SSH-Server `127.0.0.1:3000` ein.
-3. Wählen Sie **Speichern und starten**, authentifizieren Sie sich bei Aufforderung und prüfen Sie bei der ersten Verbindung den Fingerabdruck des Servers. Sobald **Listener bereit** erscheint, öffnen Sie `http://127.0.0.1:13000` im lokalen Browser.
+2. Klicken Sie auf **+** auf der Hostkarte und fügen Sie einen HTTP-Dienst mit Port `3000` hinzu. Ziehen Sie eine Verbindung zwischen der Dienstkarte und dem lokalen Computer, um eine lokale Weiterleitung (L) zu erstellen. Öffnen Sie die Einstellungen über die L-Markierung der Dienstkarte. Das Ziel ist `127.0.0.1:3000`, die feste lokale Listen-Adresse `127.0.0.1:13000`.
+3. Speichern und starten Sie die Weiterleitung. Prüfen Sie bei Aufforderung den Fingerabdruck des Servers und melden Sie sich an. Sobald **Listener bereit** erscheint, öffnen Sie `http://127.0.0.1:13000` im lokalen Browser.
 
 Beim nächsten Mal starten Sie die gespeicherte Regel. Lädt die Seite nicht, prüfen Sie, ob der Dienst auf dem Zielport läuft. [Fehlerhilfe (Chinesisch)](../USAGE.md#查看状态与排查问题)
 

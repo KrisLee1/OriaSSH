@@ -51,26 +51,26 @@ Codex などのローカルエージェントに「開発機の Web サービス
 
 ## ダウンロードとインストール
 
-以下の 2.1.0 インストーラーはリリース後にダウンロードできます。現在配布中のパッケージは[最新の公開版](https://github.com/KrisLee1/OriaSSH/releases/latest)をご覧ください。
+以下の 2.2.0 インストーラーはリリース後にダウンロードできます。現在配布中のパッケージは[最新の公開版](https://github.com/KrisLee1/OriaSSH/releases/latest)をご覧ください。
 
-| OS | インストーラー v2.1.0 | インストール方法 |
+| OS | インストーラー v2.2.0 | インストール方法 |
 | --- | --- | --- |
-| macOS | [Apple Silicon](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_aarch64.dmg) · [Intel](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_x64.dmg) | ディスクイメージを開き、OriaSSH を「アプリケーション」にドラッグします。 |
-| Windows | [x64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_x64-setup.exe) · [ARM64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_arm64-setup.exe) | インストーラーを実行し、画面の案内に従います。 |
+| macOS | [Apple Silicon](https://github.com/KrisLee1/OriaSSH/releases/download/v2.2.0/OriaSSH_2.2.0_aarch64.dmg) · [Intel](https://github.com/KrisLee1/OriaSSH/releases/download/v2.2.0/OriaSSH_2.2.0_x64.dmg) | ディスクイメージを開き、OriaSSH を「アプリケーション」にドラッグします。 |
+| Windows | [x64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.2.0/OriaSSH_2.2.0_x64-setup.exe) · [ARM64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.2.0/OriaSSH_2.2.0_arm64-setup.exe) | インストーラーを実行し、画面の案内に従います。 |
 
 ### 更新履歴
 
-**v2.1.0**では Agent CLI の初期設定を簡素化し、OriaSSH Skill をインストールできるようにしました。プロジェクトフォルダーの権限設定と Windows でのテキスト保存も改善しています。
+**v2.2.0** サービスカードをホストごとに管理できます。Agent の既定の承認方法をまとめて設定でき、CLI ではループバック転送の開始と保存済みサービスを開く操作を一度に実行できます。
 
-[リリースノート（簡体字中国語）](../releases/v2.1.0.md) · [すべてのバージョン](https://github.com/KrisLee1/OriaSSH/releases)
+[リリースノート（簡体字中国語）](../releases/v2.2.0.md) · [すべてのバージョン](https://github.com/KrisLee1/OriaSSH/releases)
 
 ## クイックスタート
 
 SSH サーバーのポート 3000 で動作している Web サービスを、手元のブラウザーで開く例です。
 
 1. OriaSSH を開き、**「ホストを追加」**を選択します。SSH 設定から検出したホストを選ぶか、接続情報を手動で入力します。検出は設定を読み取るだけで、自動的に接続することはありません。
-2. ローカルコンピューターのカードの端からキャンバスの空白部分へドラッグし、ホストとローカル転送（L）を選びます。待受アドレスに `127.0.0.1:13000`、SSH サーバー側の宛先に `127.0.0.1:3000` を指定します。
-3. **「保存して開始」**を選択し、表示される案内に従って認証します。初回の接続ではサーバーのフィンガープリントを確認してください。 「待ち受け中」と表示されたら、手元のブラウザーで `http://127.0.0.1:13000` を開きます。
+2. ホストカードの「＋」を押して、ポート `3000` の HTTP サービスを追加します。サービスカードとローカルコンピューターの間をドラッグしてローカル転送（L）を作成します。サービスカードの L ラベルから転送を編集し、宛先を `127.0.0.1:3000`、固定の待受アドレスを `127.0.0.1:13000` に設定します。
+3. 転送を保存して開始し、案内に従ってサーバーのフィンガープリントを確認し、認証します。「待ち受け中」と表示されたら、手元のブラウザーで `http://127.0.0.1:13000` を開きます。
 
 次回からは保存したルールを開始するだけです。ページが開かない場合は、接続先のポートでサービスが動作しているか確認してください。 [トラブルシューティング（簡体字中国語）](../USAGE.md#查看状态与排查问题)
 

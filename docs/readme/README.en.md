@@ -51,26 +51,26 @@ After installation, run `oriassh help` to see the commands. [Agent CLI guide (Ch
 
 ## Download and install
 
-The 2.1.0 installer links below become available at release. For a download now, see the [Latest public release](https://github.com/KrisLee1/OriaSSH/releases/latest).
+The 2.2.0 installer links below become available at release. For a download now, see the [Latest public release](https://github.com/KrisLee1/OriaSSH/releases/latest).
 
-| Platform | Installer v2.1.0 | Installation |
+| Platform | Installer v2.2.0 | Installation |
 | --- | --- | --- |
-| macOS | [Apple Silicon](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_aarch64.dmg) · [Intel](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_x64.dmg) | Open the disk image and drag OriaSSH into Applications. |
-| Windows | [x64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_x64-setup.exe) · [ARM64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_arm64-setup.exe) | Run the installer and follow the prompts. |
+| macOS | [Apple Silicon](https://github.com/KrisLee1/OriaSSH/releases/download/v2.2.0/OriaSSH_2.2.0_aarch64.dmg) · [Intel](https://github.com/KrisLee1/OriaSSH/releases/download/v2.2.0/OriaSSH_2.2.0_x64.dmg) | Open the disk image and drag OriaSSH into Applications. |
+| Windows | [x64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.2.0/OriaSSH_2.2.0_x64-setup.exe) · [ARM64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.2.0/OriaSSH_2.2.0_arm64-setup.exe) | Run the installer and follow the prompts. |
 
 ### Version history
 
-**v2.1.0** simplifies Agent CLI setup, adds installation for the OriaSSH Skill, and improves project folder permissions and text saves on Windows.
+**v2.2.0** Service cards are managed per host. You can set a single default approval mode for an Agent, and the CLI can start a loopback forward and open a saved service in one request.
 
-[Release notes (Chinese)](../releases/v2.1.0.md) · [All releases](https://github.com/KrisLee1/OriaSSH/releases)
+[Release notes (Chinese)](../releases/v2.2.0.md) · [All releases](https://github.com/KrisLee1/OriaSSH/releases)
 
 ## Quick start
 
 This example connects your browser to a web service already running on port 3000 of the SSH server.
 
 1. Open OriaSSH and choose **Add host**. Select a host discovered from SSH configuration, or enter its details manually. Discovery only reads configuration; it does not connect automatically.
-2. Drag from the edge of the local computer card to an empty spot on the canvas. Select the host and local forwarding (L). Set the listener to `127.0.0.1:13000` and the target to `127.0.0.1:3000` on the SSH server.
-3. Choose **Save and start**, authenticate when prompted, and verify the server fingerprint on the first connection. Once the rule shows **Listening**, open `http://127.0.0.1:13000` in your local browser.
+2. Click **+** on the host card and add an HTTP service on port `3000`. Drag a connection between the service card and the local computer to create a local forward (L). Use the L badge on the service card to edit it. Set the target to `127.0.0.1:3000` and the fixed local listener to `127.0.0.1:13000`.
+3. Save and start the forward. Verify the server fingerprint when prompted and authenticate. Once the rule shows **Listening**, open `http://127.0.0.1:13000` in your local browser.
 
 Next time, start the saved rule. If the page fails to load, check that the remote service is running on the target port. [troubleshooting guide (Chinese)](../USAGE.md#查看状态与排查问题)
 

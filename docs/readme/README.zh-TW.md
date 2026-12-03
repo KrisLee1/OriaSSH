@@ -51,26 +51,26 @@
 
 ## 下載與安裝
 
-下表列出 2.1.0 的安裝檔，連結將於發布後生效。目前可從[最新公開版本](https://github.com/KrisLee1/OriaSSH/releases/latest)下載。
+下表列出 2.2.0 的安裝檔，連結將於發布後生效。目前可從[最新公開版本](https://github.com/KrisLee1/OriaSSH/releases/latest)下載。
 
-| 平台 | 安裝檔 v2.1.0 | 安裝方式 |
+| 平台 | 安裝檔 v2.2.0 | 安裝方式 |
 | --- | --- | --- |
-| macOS | [Apple Silicon](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_aarch64.dmg) · [Intel](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_x64.dmg) | 開啟磁碟映像檔，將 OriaSSH 拖入「應用程式」。 |
-| Windows | [x64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_x64-setup.exe) · [ARM64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_arm64-setup.exe) | 執行安裝程式，依畫面提示完成安裝。 |
+| macOS | [Apple Silicon](https://github.com/KrisLee1/OriaSSH/releases/download/v2.2.0/OriaSSH_2.2.0_aarch64.dmg) · [Intel](https://github.com/KrisLee1/OriaSSH/releases/download/v2.2.0/OriaSSH_2.2.0_x64.dmg) | 開啟磁碟映像檔，將 OriaSSH 拖入「應用程式」。 |
+| Windows | [x64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.2.0/OriaSSH_2.2.0_x64-setup.exe) · [ARM64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.2.0/OriaSSH_2.2.0_arm64-setup.exe) | 執行安裝程式，依畫面提示完成安裝。 |
 
 ### 版本記錄
 
-**v2.1.0** 簡化了 Agent CLI 的首次設定，支援安裝 OriaSSH Skill，並改善專案目錄授權與 Windows 文字儲存。
+**v2.2.0** 服務卡按主機獨立管理。Agent 權限可統一設定預設核准方式，CLI 可在同一次請求中啟動本機回環轉發並開啟已儲存的服務。
 
-[本版更新說明（簡體中文）](../releases/v2.1.0.md) · [所有版本](https://github.com/KrisLee1/OriaSSH/releases)
+[本版更新說明（簡體中文）](../releases/v2.2.0.md) · [所有版本](https://github.com/KrisLee1/OriaSSH/releases)
 
 ## 快速上手
 
 假設網頁服務已在 SSH 伺服器的 3000 連接埠執行，透過以下三步即可從本機存取。
 
 1. 開啟 OriaSSH，選擇「新增主機」，從 SSH 設定中找到的主機中選取，或手動填寫連線資訊。尋找主機只會讀取設定，不會自動連線。
-2. 從「此電腦」邊緣拖曳到畫布空白處，選擇主機與本機轉送（L）。本機監聽位址填入 `127.0.0.1:13000`，目標填入 SSH 伺服器本身的 `127.0.0.1:3000`。
-3. 選擇「儲存並啟動」，依提示完成驗證，並在首次連線時核對伺服器指紋。 規則顯示「監聽中」後，在本機瀏覽器開啟 `http://127.0.0.1:13000`。
+2. 按主機卡上的「＋」，新增連接埠為 `3000` 的 HTTP 服務。在服務卡和「此電腦」之間拖曳連線，建立本機轉送（L）。按服務卡上的 L 標籤編輯轉送，將目標設為 `127.0.0.1:3000`，本機監聽設為固定的 `127.0.0.1:13000`。
+3. 儲存並啟動轉送，依提示核對伺服器指紋並完成驗證。規則顯示「監聽中」後，在本機瀏覽器開啟 `http://127.0.0.1:13000`。
 
 下次直接啟動已儲存的規則即可。若網頁無法開啟，請檢查遠端服務是否已在目標連接埠執行。 [疑難排解（簡體中文）](../USAGE.md#查看状态与排查问题)
 

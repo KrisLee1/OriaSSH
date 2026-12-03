@@ -10,6 +10,12 @@ import tempfile
 import time
 from pathlib import Path
 
+DIGESTS_V2_1 = {
+    "x64-setup.exe": "b70f04144ef8fa4e4d4fb3931f06052a14935d556180ae367e42d4cb18a9551c",
+    "arm64-setup.exe": "4ca42794821653c05b1629e039ff033226a153021e631401aa79dcf3428ef4a6",
+    "aarch64.dmg": "2087baa18ee3998db95e7d009345ba8a0865a38a6a78ac5c8c1788dd03a92c58",
+    "x64.dmg": "a123d35cad4f69b6447e17c3d356c94573e63594c728eef2295fa120466a2a2a",
+}
 DIGESTS_V2 = {
     "x64-setup.exe": "6f898b3031619b0e06b735186cbe9649e4ba7accf16bffad0795491f7fb260ae",
     "arm64-setup.exe": "62c04f6a7b028369bc50ddd9c9898e1feaaa222c37f2041e5681026320a981f6",
@@ -32,6 +38,7 @@ UPGRADE_BASELINES = {
     "1.0.0": ("OriaTunnel", "0.5.0", DIGESTS_V0_5),
     "2.0.0": ("OriaSSH", "1.0.0", DIGESTS_V1),
     "2.1.0": ("OriaSSH", "2.0.0", DIGESTS_V2),
+    "2.2.0": ("OriaSSH", "2.1.0", DIGESTS_V2_1),
 }
 
 
@@ -217,7 +224,7 @@ def main():
     assert "upgrade-fixture" in result["hiddenHosts"] and result["closeToTray"] is False
     for collection in ("hosts", "rules", "services"):
         assert [item["id"] for item in result[collection]] == [sample[collection][0]["id"]]
-    baseline = "0.5.0" if version == "1.0.0" else "1.0.0"
+    baseline = UPGRADE_BASELINES[version][1]
     print(f"Verified {baseline} to {version} upgrade, restart, VNC registration and workspace retention")
 
 

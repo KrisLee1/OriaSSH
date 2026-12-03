@@ -51,26 +51,26 @@
 
 ## 下载与安装
 
-下表列出 2.1.0 的安装包，链接在发布后生效。现在可从[最新公开版本](https://github.com/KrisLee1/OriaSSH/releases/latest)下载安装。
+下表列出 2.2.0 的安装包，链接在发布后生效。现在可从[最新公开版本](https://github.com/KrisLee1/OriaSSH/releases/latest)下载安装。
 
-| 平台 | v2.1.0 安装包 | 安装方式 |
+| 平台 | v2.2.0 安装包 | 安装方式 |
 | --- | --- | --- |
-| macOS | [Apple Silicon](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_aarch64.dmg) · [Intel](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_x64.dmg) | 打开磁盘映像，将 OriaSSH 拖入「应用程序」。 |
-| Windows | [x64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_x64-setup.exe) · [ARM64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_arm64-setup.exe) | 运行安装程序，按向导完成安装。 |
+| macOS | [Apple Silicon](https://github.com/KrisLee1/OriaSSH/releases/download/v2.2.0/OriaSSH_2.2.0_aarch64.dmg) · [Intel](https://github.com/KrisLee1/OriaSSH/releases/download/v2.2.0/OriaSSH_2.2.0_x64.dmg) | 打开磁盘映像，将 OriaSSH 拖入「应用程序」。 |
+| Windows | [x64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.2.0/OriaSSH_2.2.0_x64-setup.exe) · [ARM64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.2.0/OriaSSH_2.2.0_arm64-setup.exe) | 运行安装程序，按向导完成安装。 |
 
 ### 版本记录
 
-**v2.1.0** 简化了 Agent CLI 的首次设置，支持安装 OriaSSH Skill，并改进项目目录授权与 Windows 文本保存。
+**v2.2.0** 服务卡按主机独立管理。Agent 权限可统一设置默认审批方式，CLI 可在同一次请求中启动本机回环转发并打开已保存的服务。
 
-[本版更新说明](docs/releases/v2.1.0.md) · [所有版本](https://github.com/KrisLee1/OriaSSH/releases)
+[本版更新说明](docs/releases/v2.2.0.md) · [所有版本](https://github.com/KrisLee1/OriaSSH/releases)
 
 ## 快速上手
 
 假设网页服务已在 SSH 服务器的 `3000` 端口运行，通过以下三步即可从本机访问。
 
 1. **添加主机**。点击「添加主机」，从 SSH 配置中选择主机，或手动填写地址、端口和用户名。
-2. **创建转发**。从「此电脑」边缘向画布空白处拖出一条线，选择主机与本地转发（L）。本机监听填 `127.0.0.1:13000`，目标填 `127.0.0.1:3000`（SSH 服务器自身）。
-3. **打开网页**。点击「保存并启动」，按提示核对服务器指纹并完成认证。规则显示「监听中」后，在本机浏览器打开 `http://127.0.0.1:13000`。
+2. 在主机卡上点「＋」，添加端口为 `3000` 的 HTTP 服务。在服务卡和「此电脑」之间拖线，创建本地转发（L）。点击服务卡上的 L 标签编辑转发，将目标设为 `127.0.0.1:3000`，本机监听设为固定的 `127.0.0.1:13000`。
+3. 保存并启动转发，按提示核对服务器指纹并完成认证。规则显示「监听中」后，在本机浏览器打开 `http://127.0.0.1:13000`。
 
 下次使用时，直接启动已保存的规则即可。如果规则已显示「监听中」但网页打不开，请先确认远端服务已启动，并检查目标端口。[查看状态与排查问题](docs/USAGE.md#查看状态与排查问题)
 

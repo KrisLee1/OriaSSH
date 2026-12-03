@@ -51,26 +51,26 @@ Codex 같은 로컬 에이전트에 개발 서버의 웹 서비스를 열거나 
 
 ## 다운로드 및 설치
 
-아래 2.1.0 설치 파일은 출시 후 다운로드할 수 있습니다. 지금 설치하려면 [최신 공개 버전](https://github.com/KrisLee1/OriaSSH/releases/latest)을 확인하세요.
+아래 2.2.0 설치 파일은 출시 후 다운로드할 수 있습니다. 지금 설치하려면 [최신 공개 버전](https://github.com/KrisLee1/OriaSSH/releases/latest)을 확인하세요.
 
-| 플랫폼 | 설치 파일 v2.1.0 | 설치 방법 |
+| 플랫폼 | 설치 파일 v2.2.0 | 설치 방법 |
 | --- | --- | --- |
-| macOS | [Apple Silicon](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_aarch64.dmg) · [Intel](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_x64.dmg) | 디스크 이미지를 열고 OriaSSH을 응용 프로그램 폴더로 드래그하세요. |
-| Windows | [x64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_x64-setup.exe) · [ARM64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_arm64-setup.exe) | 설치 프로그램을 실행하고 안내를 따르세요. |
+| macOS | [Apple Silicon](https://github.com/KrisLee1/OriaSSH/releases/download/v2.2.0/OriaSSH_2.2.0_aarch64.dmg) · [Intel](https://github.com/KrisLee1/OriaSSH/releases/download/v2.2.0/OriaSSH_2.2.0_x64.dmg) | 디스크 이미지를 열고 OriaSSH을 응용 프로그램 폴더로 드래그하세요. |
+| Windows | [x64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.2.0/OriaSSH_2.2.0_x64-setup.exe) · [ARM64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.2.0/OriaSSH_2.2.0_arm64-setup.exe) | 설치 프로그램을 실행하고 안내를 따르세요. |
 
 ### 버전 기록
 
-**v2.1.0**에서는 Agent CLI 초기 설정을 간소화하고 OriaSSH Skill 설치를 지원합니다. 프로젝트 폴더 권한 설정과 Windows의 텍스트 저장도 개선했습니다.
+**v2.2.0** 서비스 카드를 호스트별로 관리합니다. Agent의 기본 승인 방식을 한 곳에서 설정할 수 있으며, CLI는 한 번의 요청으로 루프백 포워딩을 시작하고 저장된 서비스를 엽니다.
 
-[릴리스 노트(중국어 간체)](../releases/v2.1.0.md) · [전체 버전](https://github.com/KrisLee1/OriaSSH/releases)
+[릴리스 노트(중국어 간체)](../releases/v2.2.0.md) · [전체 버전](https://github.com/KrisLee1/OriaSSH/releases)
 
 ## 빠른 시작
 
 SSH 서버의 3000번 포트에서 실행 중인 웹 서비스를 로컬 브라우저로 여는 예시입니다.
 
 1. OriaSSH을 열고 **호스트 추가**를 선택합니다. SSH 설정에서 발견한 호스트를 선택하거나 연결 정보를 직접 입력하세요. 호스트 탐색은 설정만 읽으며 자동으로 연결하지 않습니다.
-2. 로컬 컴퓨터 카드의 가장자리에서 캔버스의 빈 곳으로 드래그한 후 호스트와 로컬 포워딩(L)을 선택하세요. 로컬 수신 주소는 `127.0.0.1:13000`, 대상은 SSH 서버의 `127.0.0.1:3000`으로 설정하세요.
-3. **저장 후 시작**을 선택하고 안내에 따라 인증합니다. 처음 연결할 때는 서버 지문을 확인하세요. 규칙에 **수신 대기 중**이 표시되면 로컬 브라우저에서 `http://127.0.0.1:13000`을 여세요.
+2. 호스트 카드에서 **+**를 눌러 포트 `3000`의 HTTP 서비스를 추가하세요. 서비스 카드와 로컬 컴퓨터 사이를 드래그해 로컬 포워딩(L)을 만든 뒤, 서비스 카드의 L 태그에서 설정을 편집하세요. 대상은 `127.0.0.1:3000`, 고정 수신 주소는 `127.0.0.1:13000`으로 설정하세요.
+3. 포워딩을 저장하고 시작한 뒤 안내에 따라 서버 지문을 확인하고 인증하세요. **수신 대기 중**이 표시되면 로컬 브라우저에서 `http://127.0.0.1:13000`을 여세요.
 
 다음부터는 저장한 규칙을 시작하면 됩니다. 페이지가 열리지 않으면 대상 포트에서 원격 서비스가 실행 중인지 확인하세요. [문제 해결 가이드(중국어 간체)](../USAGE.md#查看状态与排查问题)
 

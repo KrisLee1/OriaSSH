@@ -2,7 +2,7 @@
 
 OriaSSH 通过可视化界面管理 SSH 隧道和远程服务，让你无需记忆复杂的转发命令，也能使用内网中的数据库、网页后台和开发环境。保存主机与转发后，日常通过界面连接、打开服务和查看状态；需要服务操作时，可使用配置好的命令按钮。
 
-本指南面向首次配置和日常使用。你可以自己添加主机、导入已有配置，也可以让本机 Agent 配置转发或解释终端报错。首次使用 Agent 时，直接从[本机 Agent CLI](#使用本机-agent-cli)开始。下载安装说明见 [README](../README.md#下载与安装)；从源码运行或继续开发见[开发指南](DEVELOPMENT.md)。本指南对应 [OriaSSH 2.1.0](releases/v2.1.0.md)。
+本指南面向首次配置和日常使用。你可以自己添加主机、导入已有配置，也可以让本机 Agent 配置转发或解释终端报错。首次使用 Agent 时，直接从[本机 Agent CLI](#使用本机-agent-cli)开始。下载安装说明见 [README](../README.md#下载与安装)；从源码运行或继续开发见[开发指南](DEVELOPMENT.md)。本指南对应 [OriaSSH 2.2.0](releases/v2.2.0.md)。
 
 项目介绍：[简体中文](../README.md) · [繁體中文](readme/README.zh-TW.md) · [English](readme/README.en.md) · [日本語](readme/README.ja.md) · [한국어](readme/README.ko.md) · [Deutsch](readme/README.de.md) · [Français](readme/README.fr.md) · [Русский](readme/README.ru.md)
 
