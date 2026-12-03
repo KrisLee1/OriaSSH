@@ -51,18 +51,18 @@ Après installation, exécutez `oriassh help` pour consulter les commandes. [Gui
 
 ## Télécharger et installer
 
-Les liens vers les paquets 2.0.0 seront actifs dès la publication. Pour installer la version actuellement disponible, consultez la page [Dernière version publique](https://github.com/KrisLee1/OriaSSH/releases/latest).
+Les liens vers les paquets 2.1.0 seront actifs dès la publication. Pour installer la version actuellement disponible, consultez la page [Dernière version publique](https://github.com/KrisLee1/OriaSSH/releases/latest).
 
-| Plateforme | Paquet v2.0.0 | Installation |
+| Plateforme | Paquet v2.1.0 | Installation |
 | --- | --- | --- |
-| macOS | [Apple Silicon](https://github.com/KrisLee1/OriaSSH/releases/download/v2.0.0/OriaSSH_2.0.0_aarch64.dmg) · [Intel](https://github.com/KrisLee1/OriaSSH/releases/download/v2.0.0/OriaSSH_2.0.0_x64.dmg) | Ouvrez l’image disque et glissez OriaSSH dans Applications. |
-| Windows | [x64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.0.0/OriaSSH_2.0.0_x64-setup.exe) · [ARM64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.0.0/OriaSSH_2.0.0_arm64-setup.exe) | Exécutez le programme d’installation et suivez les instructions. |
+| macOS | [Apple Silicon](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_aarch64.dmg) · [Intel](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_x64.dmg) | Ouvrez l’image disque et glissez OriaSSH dans Applications. |
+| Windows | [x64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_x64-setup.exe) · [ARM64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_arm64-setup.exe) | Exécutez le programme d’installation et suivez les instructions. |
 
 ### Historique des versions
 
-**v2.0.0** ajoute la CLI pour les agents, les terminaux partagés et les autorisations par dossier de projet. Votre agent local peut diagnostiquer des incidents, compiler et déployer via SSH. La fenêtre VNC gère plusieurs onglets.
+**v2.1.0** simplifie la configuration de la CLI, permet d’installer le Skill OriaSSH et améliore les autorisations des dossiers de projet ainsi que l’enregistrement des fichiers texte sous Windows.
 
-[Notes de version (chinois)](../releases/v2.0.0.md) · [Toutes les versions](https://github.com/KrisLee1/OriaSSH/releases)
+[Notes de version (chinois)](../releases/v2.1.0.md) · [Toutes les versions](https://github.com/KrisLee1/OriaSSH/releases)
 
 ## Prise en main
 

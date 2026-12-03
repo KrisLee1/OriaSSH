@@ -51,18 +51,18 @@
 
 ## 下载与安装
 
-下表列出 2.0.0 的安装包，链接在发布后生效。现在可从[最新公开版本](https://github.com/KrisLee1/OriaSSH/releases/latest)下载安装。
+下表列出 2.1.0 的安装包，链接在发布后生效。现在可从[最新公开版本](https://github.com/KrisLee1/OriaSSH/releases/latest)下载安装。
 
-| 平台 | v2.0.0 安装包 | 安装方式 |
+| 平台 | v2.1.0 安装包 | 安装方式 |
 | --- | --- | --- |
-| macOS | [Apple Silicon](https://github.com/KrisLee1/OriaSSH/releases/download/v2.0.0/OriaSSH_2.0.0_aarch64.dmg) · [Intel](https://github.com/KrisLee1/OriaSSH/releases/download/v2.0.0/OriaSSH_2.0.0_x64.dmg) | 打开磁盘映像，将 OriaSSH 拖入「应用程序」。 |
-| Windows | [x64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.0.0/OriaSSH_2.0.0_x64-setup.exe) · [ARM64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.0.0/OriaSSH_2.0.0_arm64-setup.exe) | 运行安装程序，按向导完成安装。 |
+| macOS | [Apple Silicon](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_aarch64.dmg) · [Intel](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_x64.dmg) | 打开磁盘映像，将 OriaSSH 拖入「应用程序」。 |
+| Windows | [x64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_x64-setup.exe) · [ARM64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_arm64-setup.exe) | 运行安装程序，按向导完成安装。 |
 
 ### 版本记录
 
-**v2.0.0** 新增 Agent CLI、共享终端与项目目录授权。可让本机 Agent 通过 SSH 排障、构建和部署，VNC 窗口也支持多标签。
+**v2.1.0** 简化了 Agent CLI 的首次设置，支持安装 OriaSSH Skill，并改进项目目录授权与 Windows 文本保存。
 
-[本版更新说明](docs/releases/v2.0.0.md) · [所有版本](https://github.com/KrisLee1/OriaSSH/releases)
+[本版更新说明](docs/releases/v2.1.0.md) · [所有版本](https://github.com/KrisLee1/OriaSSH/releases)
 
 ## 快速上手
 

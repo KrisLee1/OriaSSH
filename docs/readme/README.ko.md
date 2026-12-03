@@ -51,18 +51,18 @@ Codex 같은 로컬 에이전트에 개발 서버의 웹 서비스를 열거나 
 
 ## 다운로드 및 설치
 
-아래 2.0.0 설치 파일은 출시 후 다운로드할 수 있습니다. 지금 설치하려면 [최신 공개 버전](https://github.com/KrisLee1/OriaSSH/releases/latest)을 확인하세요.
+아래 2.1.0 설치 파일은 출시 후 다운로드할 수 있습니다. 지금 설치하려면 [최신 공개 버전](https://github.com/KrisLee1/OriaSSH/releases/latest)을 확인하세요.
 
-| 플랫폼 | 설치 파일 v2.0.0 | 설치 방법 |
+| 플랫폼 | 설치 파일 v2.1.0 | 설치 방법 |
 | --- | --- | --- |
-| macOS | [Apple Silicon](https://github.com/KrisLee1/OriaSSH/releases/download/v2.0.0/OriaSSH_2.0.0_aarch64.dmg) · [Intel](https://github.com/KrisLee1/OriaSSH/releases/download/v2.0.0/OriaSSH_2.0.0_x64.dmg) | 디스크 이미지를 열고 OriaSSH을 응용 프로그램 폴더로 드래그하세요. |
-| Windows | [x64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.0.0/OriaSSH_2.0.0_x64-setup.exe) · [ARM64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.0.0/OriaSSH_2.0.0_arm64-setup.exe) | 설치 프로그램을 실행하고 안내를 따르세요. |
+| macOS | [Apple Silicon](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_aarch64.dmg) · [Intel](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_x64.dmg) | 디스크 이미지를 열고 OriaSSH을 응용 프로그램 폴더로 드래그하세요. |
+| Windows | [x64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_x64-setup.exe) · [ARM64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_arm64-setup.exe) | 설치 프로그램을 실행하고 안내를 따르세요. |
 
 ### 버전 기록
 
-**v2.0.0**에서는 Agent CLI, 터미널 공유, 프로젝트 디렉터리별 권한 설정을 지원합니다. 로컬 에이전트로 SSH를 통해 문제를 진단하고 프로젝트를 빌드하거나 배포할 수 있습니다. VNC 창에서 여러 탭을 사용할 수 있습니다.
+**v2.1.0**에서는 Agent CLI 초기 설정을 간소화하고 OriaSSH Skill 설치를 지원합니다. 프로젝트 폴더 권한 설정과 Windows의 텍스트 저장도 개선했습니다.
 
-[릴리스 노트(중국어 간체)](../releases/v2.0.0.md) · [전체 버전](https://github.com/KrisLee1/OriaSSH/releases)
+[릴리스 노트(중국어 간체)](../releases/v2.1.0.md) · [전체 버전](https://github.com/KrisLee1/OriaSSH/releases)
 
 ## 빠른 시작
 

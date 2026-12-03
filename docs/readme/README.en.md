@@ -51,18 +51,18 @@ After installation, run `oriassh help` to see the commands. [Agent CLI guide (Ch
 
 ## Download and install
 
-The 2.0.0 installer links below become available at release. For a download now, see the [Latest public release](https://github.com/KrisLee1/OriaSSH/releases/latest).
+The 2.1.0 installer links below become available at release. For a download now, see the [Latest public release](https://github.com/KrisLee1/OriaSSH/releases/latest).
 
-| Platform | Installer v2.0.0 | Installation |
+| Platform | Installer v2.1.0 | Installation |
 | --- | --- | --- |
-| macOS | [Apple Silicon](https://github.com/KrisLee1/OriaSSH/releases/download/v2.0.0/OriaSSH_2.0.0_aarch64.dmg) · [Intel](https://github.com/KrisLee1/OriaSSH/releases/download/v2.0.0/OriaSSH_2.0.0_x64.dmg) | Open the disk image and drag OriaSSH into Applications. |
-| Windows | [x64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.0.0/OriaSSH_2.0.0_x64-setup.exe) · [ARM64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.0.0/OriaSSH_2.0.0_arm64-setup.exe) | Run the installer and follow the prompts. |
+| macOS | [Apple Silicon](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_aarch64.dmg) · [Intel](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_x64.dmg) | Open the disk image and drag OriaSSH into Applications. |
+| Windows | [x64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_x64-setup.exe) · [ARM64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_arm64-setup.exe) | Run the installer and follow the prompts. |
 
 ### Version history
 
-**v2.0.0** adds the Agent CLI, shared terminals and per-project directory permissions. Your local agent can troubleshoot, build and deploy over SSH. The VNC window now supports multiple tabs.
+**v2.1.0** simplifies Agent CLI setup, adds installation for the OriaSSH Skill, and improves project folder permissions and text saves on Windows.
 
-[Release notes (Chinese)](../releases/v2.0.0.md) · [All releases](https://github.com/KrisLee1/OriaSSH/releases)
+[Release notes (Chinese)](../releases/v2.1.0.md) · [All releases](https://github.com/KrisLee1/OriaSSH/releases)
 
 ## Quick start
 

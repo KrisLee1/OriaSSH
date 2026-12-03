@@ -104,7 +104,7 @@ jobs:
         if: runner.os == 'Windows'
         run: pwsh -NoProfile -File scripts/qa/cli-install.ps1 -Template src-tauri/target/${{ matrix.target }}/release/nsis/${{ matrix.arch }}/installer.nsi
       - name: Check in-place upgrade from the previous public release
-        if: needs.prepare.outputs.version == '1.0.0' || needs.prepare.outputs.version == '2.0.0'
+        if: contains(fromJSON('["1.0.0", "2.0.0", "2.1.0"]'), needs.prepare.outputs.version)
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: python scripts/qa/rename-upgrade.py ${{ matrix.arch }} ${{ needs.prepare.outputs.version }}

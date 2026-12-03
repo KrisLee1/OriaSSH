@@ -51,18 +51,18 @@
 
 ## Скачивание и установка
 
-Ссылки на установщики 2.0.0 станут доступны после публикации. Уже выпущенные пакеты доступны на странице «[Последняя опубликованная версия](https://github.com/KrisLee1/OriaSSH/releases/latest)».
+Ссылки на установщики 2.1.0 станут доступны после публикации. Уже выпущенные пакеты доступны на странице «[Последняя опубликованная версия](https://github.com/KrisLee1/OriaSSH/releases/latest)».
 
-| Платформа | Установщик v2.0.0 | Установка |
+| Платформа | Установщик v2.1.0 | Установка |
 | --- | --- | --- |
-| macOS | [Apple Silicon](https://github.com/KrisLee1/OriaSSH/releases/download/v2.0.0/OriaSSH_2.0.0_aarch64.dmg) · [Intel](https://github.com/KrisLee1/OriaSSH/releases/download/v2.0.0/OriaSSH_2.0.0_x64.dmg) | Откройте образ диска и перетащите OriaSSH в папку «Программы». |
-| Windows | [x64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.0.0/OriaSSH_2.0.0_x64-setup.exe) · [ARM64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.0.0/OriaSSH_2.0.0_arm64-setup.exe) | Запустите установщик и следуйте инструкциям. |
+| macOS | [Apple Silicon](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_aarch64.dmg) · [Intel](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_x64.dmg) | Откройте образ диска и перетащите OriaSSH в папку «Программы». |
+| Windows | [x64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_x64-setup.exe) · [ARM64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_arm64-setup.exe) | Запустите установщик и следуйте инструкциям. |
 
 ### История версий
 
-**v2.0.0** добавляет Agent CLI, общий терминал и права доступа к каталогам проектов. Локальный агент может диагностировать сбои, собирать проекты и развёртывать сервисы по SSH. В окне VNC теперь можно работать с несколькими вкладками.
+**v2.1.0** упрощает настройку Agent CLI, добавляет установку навыка OriaSSH и улучшает управление доступом к папкам проектов и сохранение текстовых файлов в Windows.
 
-[Примечания к выпуску (на китайском)](../releases/v2.0.0.md) · [Все версии](https://github.com/KrisLee1/OriaSSH/releases)
+[Примечания к выпуску (на китайском)](../releases/v2.1.0.md) · [Все версии](https://github.com/KrisLee1/OriaSSH/releases)
 
 ## Быстрый старт
 

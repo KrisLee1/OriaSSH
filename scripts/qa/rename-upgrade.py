@@ -10,17 +10,28 @@ import tempfile
 import time
 from pathlib import Path
 
+DIGESTS_V2 = {
+    "x64-setup.exe": "6f898b3031619b0e06b735186cbe9649e4ba7accf16bffad0795491f7fb260ae",
+    "arm64-setup.exe": "62c04f6a7b028369bc50ddd9c9898e1feaaa222c37f2041e5681026320a981f6",
+    "aarch64.dmg": "06fbbaaee8655fbd3f02ee91d18e25a2cf4437614515130a6b78abd015f752ba",
+    "x64.dmg": "3d05db98929fa6ec44de165ee8aeb5d82cb76584b318dcadc5ec204739745b91",
+}
 DIGESTS_V1 = {
     "x64-setup.exe": "04e7a8b365e6028bf66878040d0e722f25f41cbf57fd2fa49add665817a27e4d",
     "arm64-setup.exe": "e8d9ac65b297d7e600366ddda766b16d0b953d943e5b6f1b5a4eb57a9a443991",
     "aarch64.dmg": "62772d9070eb91dffe8b906a9e649c66895d4e98f12a77f8b1dfee5c4fefde3b",
     "x64.dmg": "313a467dc32503534b07c21c75954ef06c56251195a7a06a1c787103ef61a457",
 }
-DIGESTS = {
+DIGESTS_V0_5 = {
     "x64-setup.exe": "dc30d980bf334daf34fa09921417d9f905dc4caa35099ff14f97ad1160ea3d95",
     "arm64-setup.exe": "0a39b1c807885a0ea54de683706ff5d29bf631d056c5d472b8892e5574ec223e",
     "aarch64.dmg": "013027268078f4f2495d6fbb88643f15dc037352c08307d54370360d19438874",
     "x64.dmg": "472bbc1dcacb5596c0bf50765acd32e9d98e7792fc0ad6fe3db64d57881c7264",
+}
+UPGRADE_BASELINES = {
+    "1.0.0": ("OriaTunnel", "0.5.0", DIGESTS_V0_5),
+    "2.0.0": ("OriaSSH", "1.0.0", DIGESTS_V1),
+    "2.1.0": ("OriaSSH", "2.0.0", DIGESTS_V2),
 }
 
 
@@ -29,8 +40,7 @@ def run(*args, env=None):
 
 
 def previous(temp, suffix, version):
-    name, baseline, digests = ("OriaTunnel", "0.5.0", DIGESTS) if version == "1.0.0" else (
-        "OriaSSH", "1.0.0", DIGESTS_V1)
+    name, baseline, digests = UPGRADE_BASELINES[version]
     file = temp / f"{name}_{baseline}_{suffix}"
     url = f"https://github.com/KrisLee1/OriaSSH/releases/download/v{baseline}/{file.name}"
     run("curl.exe" if os.name == "nt" else "curl", "--fail", "--location", "--retry", "3",
@@ -83,7 +93,7 @@ def windows(temp, assets, arch, profile, version):
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as reg:
             return winreg.QueryValueEx(reg, name)[0]
     folder = Path(value(key, "InstallLocation").strip('"'))
-    assert value(key, "DisplayVersion") == ("0.5.0" if renaming else "1.0.0")
+    assert value(key, "DisplayVersion") == UPGRADE_BASELINES[version][1]
     old = folder / ("oria-tunnel.exe" if renaming else "oria-ssh.exe")
     launch(old, profile)
     startup = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -140,7 +150,7 @@ foreach ($dir in 'DesktopDirectory','Programs') {
 
 
 def macos(temp, assets, arch, profile, version):
-    name = "OriaTunnel" if version == "1.0.0" else "OriaSSH"
+    name, baseline, _ = UPGRADE_BASELINES[version]
     mount, installed = temp / "volume", temp / f"{name}.app"
     dmg_arch = "x64" if arch == "x86_64" else arch
     run("hdiutil", "attach", str(previous(temp, dmg_arch + ".dmg", version)), "-mountpoint", str(mount), "-nobrowse", "-readonly")
@@ -150,7 +160,6 @@ def macos(temp, assets, arch, profile, version):
         run("hdiutil", "detach", str(mount))
     exe = installed / "Contents/MacOS/oria-tunnel"
     info_path = installed / "Contents/Info.plist"
-    baseline = "0.5.0" if version == "1.0.0" else "1.0.0"
     assert plistlib.loads(info_path.read_bytes())["CFBundleShortVersionString"] == baseline
     launch(exe, profile)
     # Tauri replaces the bundle contents at the previously installed path.
@@ -164,7 +173,7 @@ def macos(temp, assets, arch, profile, version):
     assert info["CFBundleIdentifier"] == "com.oria-tunnel" and info["CFBundleExecutable"] == exe.name
     assert any("vnc" in item["CFBundleURLSchemes"] for item in info["CFBundleURLTypes"])
     launch(exe, profile)
-    if version == "2.0.0":
+    if version != "1.0.0":
         verify_cli(exe.with_name("oriassh"), version)
 
 
@@ -191,7 +200,7 @@ def main():
     if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or os.environ.get("GITHUB_ACTIONS") != "true":
         raise SystemExit("This installation check requires a disposable GitHub-hosted runner")
     arch, version = sys.argv[1:]
-    if version not in ("1.0.0", "2.0.0"):
+    if version not in UPGRADE_BASELINES:
         raise SystemExit("Unsupported upgrade target")
     windows_runner = os.name == "nt"
     data = Path(os.environ["APPDATA"]) if windows_runner else Path.home() / "Library/Application Support"

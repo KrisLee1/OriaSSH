@@ -51,18 +51,18 @@ Nach der Installation zeigt `oriassh help` die verfügbaren Befehle. [Agent-CLI-
 
 ## Herunterladen und installieren
 
-Die Links zu den Installationspaketen für 2.0.0 werden mit der Veröffentlichung verfügbar. Bereits veröffentlichte Pakete finden Sie unter [Aktuelle öffentliche Version](https://github.com/KrisLee1/OriaSSH/releases/latest).
+Die Links zu den Installationspaketen für 2.1.0 werden mit der Veröffentlichung verfügbar. Bereits veröffentlichte Pakete finden Sie unter [Aktuelle öffentliche Version](https://github.com/KrisLee1/OriaSSH/releases/latest).
 
-| Plattform | Installationspaket v2.0.0 | Installation |
+| Plattform | Installationspaket v2.1.0 | Installation |
 | --- | --- | --- |
-| macOS | [Apple Silicon](https://github.com/KrisLee1/OriaSSH/releases/download/v2.0.0/OriaSSH_2.0.0_aarch64.dmg) · [Intel](https://github.com/KrisLee1/OriaSSH/releases/download/v2.0.0/OriaSSH_2.0.0_x64.dmg) | Öffnen Sie das Image und ziehen Sie OriaSSH in den Ordner „Programme“. |
-| Windows | [x64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.0.0/OriaSSH_2.0.0_x64-setup.exe) · [ARM64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.0.0/OriaSSH_2.0.0_arm64-setup.exe) | Führen Sie das Installationsprogramm aus und folgen Sie dem Assistenten. |
+| macOS | [Apple Silicon](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_aarch64.dmg) · [Intel](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_x64.dmg) | Öffnen Sie das Image und ziehen Sie OriaSSH in den Ordner „Programme“. |
+| Windows | [x64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_x64-setup.exe) · [ARM64](https://github.com/KrisLee1/OriaSSH/releases/download/v2.1.0/OriaSSH_2.1.0_arm64-setup.exe) | Führen Sie das Installationsprogramm aus und folgen Sie dem Assistenten. |
 
 ### Versionsverlauf
 
-**v2.0.0** führt die Agent CLI, gemeinsame Terminals und Berechtigungen für Projektverzeichnisse ein. Lokale Agenten können per SSH Fehler beheben, Projekte bauen und Dienste bereitstellen. Das VNC-Fenster unterstützt mehrere Tabs.
+**v2.1.0** vereinfacht die Einrichtung der Agent CLI, ermöglicht die Installation des OriaSSH Skills und verbessert Projektordnerberechtigungen sowie das Speichern von Textdateien unter Windows.
 
-[Versionshinweise (Chinesisch)](../releases/v2.0.0.md) · [Alle Versionen](https://github.com/KrisLee1/OriaSSH/releases)
+[Versionshinweise (Chinesisch)](../releases/v2.1.0.md) · [Alle Versionen](https://github.com/KrisLee1/OriaSSH/releases)
 
 ## Schnellstart
 
